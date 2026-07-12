@@ -1,10 +1,13 @@
 """Trading strategies. Each returns a position array: +1 = long, -1 = short, 0 = flat.
-All strategies can go BOTH ways (long & short) so they fit a futures/leverage agent.
+All can go BOTH ways (long & short) so they fit a futures/leverage agent.
+Grouped by difficulty: Basic / Medium / Advanced.
 """
 import numpy as np
 import pandas as pd
 
-from indicators import ema, rsi, macd, supertrend, adx, donchian
+from indicators import (ema, sma, rsi, macd, supertrend, adx, donchian, atr,
+                        stochastic, williams_r, cci, psar, keltner, rolling_vwap,
+                        ichimoku, heikin_ashi, awesome, trix)
 
 
 def _hold(sig, index):
@@ -12,73 +15,39 @@ def _hold(sig, index):
     return pd.Series(sig, index=index).ffill().fillna(0).values
 
 
-# ---------------- Classic (now long + short) ----------------
-def ema_crossover(df, fast=20, slow=50):
+# ===================== BASIC =====================
+def sma_cross(df, fast=50, slow=200):
+    return np.where(sma(df["close"], fast) > sma(df["close"], slow), 1, -1)
+
+
+def ema_cross(df, fast=20, slow=50):
     return np.where(ema(df["close"], fast) > ema(df["close"], slow), 1, -1)
+
+
+def ema_fast(df):
+    return np.where(ema(df["close"], 9) > ema(df["close"], 21), 1, -1)
+
+
+def trend_200ema(df):
+    return np.where(df["close"] > ema(df["close"], 200), 1, -1)
 
 
 def rsi_meanrev(df, low=30, high=70):
     r = rsi(df["close"])
-    sig = np.where(r < low, 1, np.where(r > high, -1, np.nan))
-    return _hold(sig, df.index)
+    return _hold(np.where(r < low, 1, np.where(r > high, -1, np.nan)), df.index)
 
 
-def macd_strategy(df):
-    line, sig = macd(df["close"])
-    return np.where(line > sig, 1, -1)
+def stoch_strategy(df):
+    k, _ = stochastic(df)
+    return _hold(np.where(k < 20, 1, np.where(k > 80, -1, np.nan)), df.index)
 
 
-def bollinger_meanrev(df, period=20, k=2):
-    ma = df["close"].rolling(period).mean()
-    sd = df["close"].rolling(period).std()
-    sig = np.where(df["close"] < ma - k * sd, 1,
-                   np.where(df["close"] > ma + k * sd, -1, np.nan))
-    return _hold(sig, df.index)
-
-
-# ---------------- Advanced (research-backed, 2025-2026) ----------------
-def supertrend_strategy(df, period=10, factor=3):
-    """Supertrend trend-follow — top BTC tool on 4H (ATR 10, Factor 3)."""
-    return supertrend(df, period, factor).values
-
-
-def supertrend_fusion(df):
-    """Two Supertrends must agree — filters whipsaws on volatile alts."""
-    a, b = supertrend(df, 10, 3), supertrend(df, 20, 5)
-    return np.where((a == 1) & (b == 1), 1, np.where((a == -1) & (b == -1), -1, 0))
-
-
-def donchian_adx(df, period=20, adx_min=20):
-    """Turtle breakout + ADX trend filter (~63% win in trending regimes)."""
-    up, lo = donchian(df, period)
-    ax = adx(df)
-    sig = np.where((df["close"] > up) & (ax > adx_min), 1,
-                   np.where((df["close"] < lo) & (ax > adx_min), -1, np.nan))
-    pos = _hold(sig, df.index)
-    return np.where(ax.values < adx_min, 0, pos)  # stay flat when market is ranging
-
-
-def regime_adaptive(df, adx_min=25):
-    """Trend-follow (Supertrend) when ADX>25, else mean-revert (RSI)."""
-    ax = adx(df).values
-    trend = supertrend(df, 10, 3).values
-    r = rsi(df["close"])
-    mr = _hold(np.where(r < 40, 1, np.where(r > 60, -1, np.nan)), df.index)
-    return np.where(ax >= adx_min, trend, mr)
-
-
-def supertrend_rsi_volume(df):
-    """Popular 3-layer stack: trend (Supertrend) + momentum (RSI) + volume confirm."""
-    st = supertrend(df, 10, 3).values
-    r = rsi(df["close"]).values
-    vol_ok = df["volume"].values > df["volume"].rolling(20).mean().values
-    sig = np.where((st == 1) & (r > 50) & vol_ok, 1,
-                   np.where((st == -1) & (r < 50) & vol_ok, -1, np.nan))
-    return _hold(sig, df.index)
+def williams_strategy(df):
+    w = williams_r(df)
+    return _hold(np.where(w < -80, 1, np.where(w > -20, -1, np.nan)), df.index)
 
 
 def momentum_roc(df, period=14):
-    """Rate-of-change momentum: long if rising, short if falling."""
     roc = df["close"].pct_change(period)
     return np.where(roc > 0, 1, np.where(roc < 0, -1, 0))
 
@@ -87,16 +56,150 @@ def buy_hold(df):
     return np.ones(len(df))
 
 
+# ===================== MEDIUM =====================
+def macd_strategy(df):
+    line, sig = macd(df["close"])
+    return np.where(line > sig, 1, -1)
+
+
+def bollinger_meanrev(df, period=20, k=2):
+    ma, sd = df["close"].rolling(period).mean(), df["close"].rolling(period).std()
+    return _hold(np.where(df["close"] < ma - k * sd, 1,
+                          np.where(df["close"] > ma + k * sd, -1, np.nan)), df.index)
+
+
+def bollinger_breakout(df, period=20, k=2):
+    ma, sd = df["close"].rolling(period).mean(), df["close"].rolling(period).std()
+    return _hold(np.where(df["close"] > ma + k * sd, 1,
+                          np.where(df["close"] < ma - k * sd, -1, np.nan)), df.index)
+
+
+def cci_strategy(df):
+    c = cci(df)
+    return _hold(np.where(c > 100, 1, np.where(c < -100, -1, np.nan)), df.index)
+
+
+def psar_strategy(df):
+    return psar(df).values
+
+
+def keltner_breakout(df):
+    _, up, lo = keltner(df)
+    return _hold(np.where(df["close"] > up, 1, np.where(df["close"] < lo, -1, np.nan)), df.index)
+
+
+def donchian_adx(df, period=20, adx_min=20):
+    up, lo = donchian(df, period)
+    ax = adx(df)
+    sig = np.where((df["close"] > up) & (ax > adx_min), 1,
+                   np.where((df["close"] < lo) & (ax > adx_min), -1, np.nan))
+    return np.where(ax.values < adx_min, 0, _hold(sig, df.index))
+
+
+def vwap_strategy(df):
+    return np.where(df["close"] > rolling_vwap(df, 20), 1, -1)
+
+
+def heikin_trend(df):
+    ho, hc = heikin_ashi(df)
+    return np.where(hc > ho, 1, -1)
+
+
+def trix_strategy(df):
+    t = trix(df["close"], 15)
+    return np.where(t > ema(t, 9), 1, -1)
+
+
+def awesome_strategy(df):
+    ao = awesome(df)
+    return np.where(ao > 0, 1, np.where(ao < 0, -1, 0))
+
+
+# ===================== ADVANCED =====================
+def supertrend_strategy(df, period=10, factor=3):
+    return supertrend(df, period, factor).values
+
+
+def supertrend_fusion(df):
+    a, b = supertrend(df, 10, 3), supertrend(df, 20, 5)
+    return np.where((a == 1) & (b == 1), 1, np.where((a == -1) & (b == -1), -1, 0))
+
+
+def regime_adaptive(df, adx_min=25):
+    ax = adx(df).values
+    trend = supertrend(df, 10, 3).values
+    r = rsi(df["close"])
+    mr = _hold(np.where(r < 40, 1, np.where(r > 60, -1, np.nan)), df.index)
+    return np.where(ax >= adx_min, trend, mr)
+
+
+def supertrend_rsi_volume(df):
+    st = supertrend(df, 10, 3).values
+    r = rsi(df["close"]).values
+    vol_ok = df["volume"].values > df["volume"].rolling(20).mean().values
+    sig = np.where((st == 1) & (r > 50) & vol_ok, 1,
+                   np.where((st == -1) & (r < 50) & vol_ok, -1, np.nan))
+    return _hold(sig, df.index)
+
+
+def ichimoku_strategy(df):
+    conv, base = ichimoku(df)
+    return np.where(conv > base, 1, -1)
+
+
+def macd_rsi_combo(df):
+    line, sig = macd(df["close"])
+    r = rsi(df["close"]).values
+    s = np.where((line > sig) & (r > 50), 1, np.where((line < sig) & (r < 50), -1, np.nan))
+    return _hold(s, df.index)
+
+
+def atr_breakout(df, period=14, mult=1.5):
+    a = atr(df, period)
+    up, lo = df["close"].shift(1) + mult * a, df["close"].shift(1) - mult * a
+    return _hold(np.where(df["close"] > up, 1, np.where(df["close"] < lo, -1, np.nan)), df.index)
+
+
+def dual_momentum(df):
+    fast, slow = df["close"].pct_change(10), df["close"].pct_change(40)
+    return np.where((fast > 0) & (slow > 0), 1, np.where((fast < 0) & (slow < 0), -1, 0))
+
+
+def zscore_meanrev(df, period=20):
+    ma, sd = df["close"].rolling(period).mean(), df["close"].rolling(period).std()
+    z = (df["close"] - ma) / sd
+    return _hold(np.where(z < -2, 1, np.where(z > 2, -1, np.nan)), df.index)
+
+
+# name -> (function, level)
 STRATEGIES = {
-    "Supertrend (10,3)": supertrend_strategy,
-    "Supertrend Fusion": supertrend_fusion,
-    "Donchian + ADX Breakout": donchian_adx,
-    "Regime-Adaptive (ADX)": regime_adaptive,
-    "Supertrend + RSI + Volume": supertrend_rsi_volume,
-    "Momentum (ROC-14)": momentum_roc,
-    "EMA Crossover (20/50)": ema_crossover,
-    "MACD (12/26/9)": macd_strategy,
-    "RSI Mean-Reversion": rsi_meanrev,
-    "Bollinger Mean-Reversion": bollinger_meanrev,
-    "Buy & Hold": buy_hold,
+    "SMA Cross (50/200)": (sma_cross, "Basic"),
+    "EMA Cross (20/50)": (ema_cross, "Basic"),
+    "EMA Fast (9/21)": (ema_fast, "Basic"),
+    "Price vs 200 EMA": (trend_200ema, "Basic"),
+    "RSI Mean-Reversion": (rsi_meanrev, "Basic"),
+    "Stochastic (14,3)": (stoch_strategy, "Basic"),
+    "Williams %R (14)": (williams_strategy, "Basic"),
+    "Momentum (ROC-14)": (momentum_roc, "Basic"),
+    "Buy & Hold": (buy_hold, "Basic"),
+    "MACD (12/26/9)": (macd_strategy, "Medium"),
+    "Bollinger Mean-Reversion": (bollinger_meanrev, "Medium"),
+    "Bollinger Breakout": (bollinger_breakout, "Medium"),
+    "CCI (20)": (cci_strategy, "Medium"),
+    "Parabolic SAR": (psar_strategy, "Medium"),
+    "Keltner Breakout": (keltner_breakout, "Medium"),
+    "Donchian + ADX Breakout": (donchian_adx, "Medium"),
+    "VWAP Trend": (vwap_strategy, "Medium"),
+    "Heikin-Ashi Trend": (heikin_trend, "Medium"),
+    "TRIX (15,9)": (trix_strategy, "Medium"),
+    "Awesome Oscillator": (awesome_strategy, "Medium"),
+    "Supertrend (10,3)": (supertrend_strategy, "Advanced"),
+    "Supertrend Fusion": (supertrend_fusion, "Advanced"),
+    "Regime-Adaptive (ADX)": (regime_adaptive, "Advanced"),
+    "Supertrend + RSI + Volume": (supertrend_rsi_volume, "Advanced"),
+    "Ichimoku (Tenkan/Kijun)": (ichimoku_strategy, "Advanced"),
+    "MACD + RSI Combo": (macd_rsi_combo, "Advanced"),
+    "ATR Volatility Breakout": (atr_breakout, "Advanced"),
+    "Dual Momentum (10/40)": (dual_momentum, "Advanced"),
+    "Z-Score Mean-Reversion": (zscore_meanrev, "Advanced"),
 }
