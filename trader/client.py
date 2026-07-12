@@ -67,3 +67,36 @@ class BinanceTrader:
                 return self.fut.futures_create_order(symbol=symbol.upper(), side=side,
                                                      type="MARKET", quantity=abs(amt), reduceOnly=True)
         return {"info": f"No open futures position for {symbol}."}
+
+    # ---------- helpers for the auto-bot ----------
+    def futures_price(self, symbol):
+        return float(self.fut.futures_symbol_ticker(symbol=symbol.upper())["price"])
+
+    def _price_precision(self, symbol):
+        for s in self.fut.futures_exchange_info()["symbols"]:
+            if s["symbol"] == symbol.upper():
+                return s["pricePrecision"]
+        return 2
+
+    def place_stops(self, symbol, position_side, tp_price, sl_price):
+        """Put a REAL take-profit + stop-loss on the exchange (fires even if the bot is off).
+        position_side: +1 long / -1 short."""
+        if self.dry_run:
+            return {"dry_run": True}
+        close_side = "SELL" if position_side > 0 else "BUY"
+        prec = self._price_precision(symbol)
+        out = {}
+        for kind, price in [("TAKE_PROFIT_MARKET", tp_price), ("STOP_MARKET", sl_price)]:
+            try:
+                self.fut.futures_create_order(symbol=symbol.upper(), side=close_side, type=kind,
+                                              stopPrice=round(price, prec), closePosition=True)
+                out[kind] = "placed"
+            except Exception as e:
+                out[kind] = f"failed: {e}"
+        return out
+
+    def cancel_open_orders(self, symbol):
+        try:
+            self.fut.futures_cancel_all_open_orders(symbol=symbol.upper())
+        except Exception:
+            pass

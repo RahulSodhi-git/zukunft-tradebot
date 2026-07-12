@@ -2,5 +2,12 @@
   "trading_enabled": true,
   "max_usdt_per_trade": 50,
   "max_leverage": 3,
-  "allowed_symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]
+  "allowed_symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"],
+
+  "min_trades_for_strategy": 20,
+  "default_leverage": 2,
+  "check_interval_seconds": 300,
+
+  "failsafe_max_stop_loss_pct": 3.0,
+  "failsafe_max_take_profit_pct": 10.0
 }
