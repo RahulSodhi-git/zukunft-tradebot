@@ -90,11 +90,54 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 tp, sl, tpp, slp = auto_tp_sl(df, sig, price, r)
                 t.futures_market_order(symbol, "BUY" if sig > 0 else "SELL", usdt, leverage)
                 stops = t.place_stops(symbol, sig, tp, sl)
-                state[symbol] = {"side": sig, "entry": price, "tp": tp, "sl": sl, "strategy": name}
+                state[symbol] = {"side": sig, "entry": price, "tp": tp, "sl": sl,
+                                 "strategy": name, "timeframe": timeframe}
                 save_state(state)
                 log(f"OPEN {symbol} {'LONG' if sig > 0 else 'SHORT'} {usdt}USDT {leverage}x "
                     f"via {name} (+{ret:.0f}%, {ntr} trades) | entry {price:.4f} "
                     f"TP {tp:.4f}(+{tpp}%) SL {sl:.4f}(-{slp}%) | stops: {stops}")
+
+
+def run_auto(capital, max_coins=None):
+    """Fully automatic multi-coin mode: auto-pick best coins + timeframe, trade up to N at once."""
+    from autobot import scan_and_rank, UNIVERSE
+    t = BinanceTrader()
+    r = rules()
+    interval = r.get("check_interval_seconds", 300)
+    maxc = max_coins or r.get("max_concurrent_positions", 5)
+    pct = r.get("trade_pct_of_capital", 0.10)
+    log(f"AUTO BOT START | capital {capital} USDT | {pct*100:.0f}% per trade | up to {maxc} coins | "
+        f"{'TESTNET (fake money)' if t.testnet else 'LIVE (REAL money)'} | check every {interval}s")
+    state = load_state()
+
+    while True:
+        try:
+            r = rules()
+            universe = r.get("allowed_symbols") or UNIVERSE
+            trade_usdt = round(min(capital * r.get("trade_pct_of_capital", 0.10),
+                                   r.get("max_usdt_per_trade", 500)), 2)
+            # 1) manage every open position
+            for sym in list(state.keys()):
+                step(t, sym, trade_usdt, r, state, state[sym].get("timeframe", "4h"))
+            # 2) fill free slots with the best-ranked coins
+            slots = maxc - len(state)
+            if slots > 0:
+                log(f"Scanning {len(universe)} coins for the best setups… ({slots} slot(s) free)")
+                for pick in scan_and_rank(universe, min_trades=r.get("min_trades_for_strategy", 20)):
+                    if slots <= 0:
+                        break
+                    if pick["symbol"] in state or pick["signal"] == 0:
+                        continue
+                    step(t, pick["symbol"], trade_usdt, r, state, pick["timeframe"])
+                    if pick["symbol"] in state:
+                        slots -= 1
+            else:
+                log(f"All {maxc} slots full — managing open trades only")
+        except guards.RiskError as e:
+            log(f"BLOCKED by safety rule: {e}")
+        except Exception as e:
+            log(f"auto error (will retry): {e}")
+        time.sleep(interval)
 
 
 def run_bot(symbol, usdt, timeframe=TIMEFRAME):
@@ -120,10 +163,14 @@ def run_bot(symbol, usdt, timeframe=TIMEFRAME):
 
 if __name__ == "__main__":
     if len(sys.argv) < 3:
-        print("Usage:  python bot.py <SYMBOL> <USDT> [TIMEFRAME]\nExample: python bot.py ETHUSDT 50 4h")
+        print("Usage:\n"
+              "  python bot.py <SYMBOL> <USDT> [TIMEFRAME]   # one coin, e.g. python bot.py ETHUSDT 50 4h\n"
+              "  python bot.py auto <CAPITAL> [MAX_COINS]     # fully automatic, e.g. python bot.py auto 1000 5")
         sys.exit(1)
-    tf = sys.argv[3] if len(sys.argv) > 3 else TIMEFRAME
     try:
-        run_bot(sys.argv[1], float(sys.argv[2]), tf)
+        if sys.argv[1].lower() == "auto":
+            run_auto(float(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else None)
+        else:
+            run_bot(sys.argv[1], float(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else TIMEFRAME)
     except KeyboardInterrupt:
-        print("\nBot stopped by user. Open positions (if any) remain — close them in Claude Desktop or the testnet site.")
+        print("\nBot stopped by user. Open positions (if any) remain — close them in the UI or the testnet site.")

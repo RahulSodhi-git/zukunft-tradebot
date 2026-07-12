@@ -10,7 +10,8 @@ from backtest import run
 st.set_page_config(page_title="Crypto Strategy Analyzer", page_icon="📊", layout="wide")
 
 st.title("📊 Crypto Strategy Analyzer")
-st.caption("Backtest 29 long/short + leverage strategies on real Binance data — see which gives the best profit chance.")
+st.caption("Backtest 29 long/short + leverage strategies on real Binance data — returns are NET (after ~0.05%/side Binance fees). "
+           "See the 🤖 Auto Bot page to trade automatically.")
 
 
 @st.cache_data(ttl=3600)
@@ -53,6 +54,7 @@ if st.button("▶ Run Backtest", type="primary"):
                     "Reliable?": "✅ Good" if n >= 20 else ("🟡 OK" if n >= 10 else "🔴 Too few"),
                     "Profit Chance": res["win_rate"],
                     "Total Return %": res["return_pct"],
+                    "Fees %": res["fees_pct"],
                     "Max Drawdown %": res["max_dd"],
                     "Liq?": "⚠️" if res["liquidated"] else "",
                 })

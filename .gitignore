@@ -5,3 +5,5 @@ __pycache__/
 .streamlit/secrets.toml
 
 bot_state.json
+bot.pid
+bot.log

@@ -1,0 +1,146 @@
+"""Auto Bot page — suggests the best coins (net of fees), shows KPIs/graphs,
+and lets you start/stop the multi-coin auto-trading bot. Runs LOCALLY (needs keys)."""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT / ".env")
+
+st.set_page_config(page_title="Auto Bot", page_icon="🤖", layout="wide")
+st.title("🤖 Auto Trading Bot")
+st.caption("Auto-picks the best coins, timeframe, and strategy (net of Binance fees), then trades them for you. Testnet by default.")
+
+PID_FILE, LOG_FILE = ROOT / "bot.pid", ROOT / "bot.log"
+
+
+# ---------------- password gate ----------------
+PIN = os.getenv("BOT_UI_PIN", "")
+can_trade = True
+if PIN:
+    entered = st.sidebar.text_input("🔒 Trading PIN", type="password")
+    can_trade = entered == PIN
+    st.sidebar.success("Trading unlocked") if can_trade else st.sidebar.info("View-only until PIN entered")
+else:
+    st.sidebar.warning("No BOT_UI_PIN set in .env — anyone who opens this link can trade. Set a PIN before using ngrok!")
+
+
+# ---------------- inputs ----------------
+c1, c2 = st.columns(2)
+capital = c1.number_input("Initial capital (USDT)", 100, 1_000_000, 1000, step=100)
+max_coins = c2.slider("Max coins to trade at once", 1, 10, 5)
+trade_size = round(capital * 0.10, 2)
+st.info(f"💵 Each trade = **10% of capital = {trade_size} USDT** (fail-safe max). "
+        f"Up to {max_coins} coins → at most {max_coins*10}% of capital deployed.")
+
+
+# ---------------- scan & suggest ----------------
+@st.cache_data(ttl=600, show_spinner=False)
+def scan():
+    from autobot import scan_and_rank
+    return scan_and_rank()
+
+
+DIR = {1: "🟢 Long", -1: "🔴 Short", 0: "⚪ Flat"}
+
+if st.button("🔍 Scan & suggest best coins to trade", type="primary"):
+    with st.spinner("Backtesting ~20 coins across timeframes (net of fees)… ~30–60s"):
+        st.session_state["ranked"] = scan()
+
+ranked = st.session_state.get("ranked")
+if ranked:
+    st.subheader("🏆 Best coins to trade right now (ranked)")
+    df = pd.DataFrame(ranked)
+    show = df.assign(Signal=df["signal"].map(DIR)).rename(columns={
+        "symbol": "Coin", "timeframe": "TF", "strategy": "Strategy", "net": "Net %",
+        "gross": "Gross %", "fees": "Fees %", "trades": "Trades", "win": "Win %",
+        "dd": "Max DD %", "score": "Score"})[
+        ["Coin", "TF", "Strategy", "Signal", "Net %", "Fees %", "Trades", "Win %", "Max DD %", "Score"]]
+
+    top = show.iloc[0]
+    m = st.columns(6)
+    m[0].metric("Top coin", top["Coin"])
+    m[1].metric("Timeframe", top["TF"])
+    m[2].metric("Signal", top["Signal"])
+    m[3].metric("Net return", f"{top['Net %']}%")
+    m[4].metric("Trades", f"{top['Trades']}")
+    m[5].metric("Win rate", f"{top['Win %']}%")
+
+    st.dataframe(
+        show.head(max_coins * 2).style.apply(
+            lambda col: [f"color: {'#178a3a' if v > 0 else '#c0392b'}; font-weight:600" for v in col],
+            subset=["Net %"]),
+        use_container_width=True, hide_index=True)
+    st.caption("Net % is AFTER Binance fees (~0.05%/side). Score rewards net profit + trades + win rate. "
+               "Funding fees not modelled — real futures results vary.")
+
+    # charts for the top pick
+    from autobot import equity_for
+    best = ranked[0]
+    d, r = equity_for(best["symbol"], best["timeframe"], best["strategy"])
+    g1, g2 = st.columns(2)
+    g1.subheader(f"{best['symbol']} · {best['timeframe']} price")
+    g1.line_chart(d.set_index("time")["close"], height=240)
+    g2.subheader("Equity of best strategy (net of fees)")
+    g2.line_chart(pd.Series(r["equity"].values, index=d["time"], name="equity"), height=240)
+
+
+# ---------------- bot controls ----------------
+st.divider()
+st.subheader("⚙️ Run the bot")
+
+
+def running_pid():
+    if not PID_FILE.exists():
+        return None
+    pid = PID_FILE.read_text().strip()
+    try:
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
+        return pid if pid in out else None
+    except Exception:
+        return pid
+
+
+pid = running_pid()
+if pid:
+    st.success(f"🟢 Bot is RUNNING (pid {pid})")
+else:
+    st.info("⚪ Bot is stopped")
+
+b1, b2 = st.columns(2)
+if can_trade and not pid and b1.button("▶ Start Auto Bot", type="primary"):
+    with open(LOG_FILE, "a") as f:
+        p = subprocess.Popen([sys.executable, "bot.py", "auto", str(capital), str(max_coins)],
+                             cwd=str(ROOT), stdout=f, stderr=f)
+    PID_FILE.write_text(str(p.pid))
+    st.rerun()
+if pid and b2.button("⏹ Stop Auto Bot"):
+    subprocess.run(["taskkill", "/F", "/PID", pid], capture_output=True)
+    PID_FILE.unlink(missing_ok=True)
+    st.rerun()
+if not can_trade:
+    st.caption("🔒 Enter the trading PIN in the sidebar to enable Start/Stop.")
+
+# live positions + log
+try:
+    from trader.client import BinanceTrader
+    t = BinanceTrader()
+    st.write(f"**Mode:** {'TESTNET (fake money)' if t.testnet else 'LIVE (real money)'}")
+    pos = t.futures_positions()
+    st.write("**Open positions:**")
+    st.dataframe(pd.DataFrame(pos) if pos else pd.DataFrame([{"info": "none"}]),
+                 use_container_width=True, hide_index=True)
+except Exception as e:
+    st.caption(f"(Positions unavailable — check keys in .env: {e})")
+
+if LOG_FILE.exists():
+    st.write("**Bot log (latest):**")
+    st.code("".join(LOG_FILE.read_text(errors="ignore").splitlines(keepends=True)[-25:]) or "(empty)")
+
+if st.button("🔄 Refresh"):
+    st.rerun()
