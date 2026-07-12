@@ -9,7 +9,7 @@
 
   "min_trades_for_strategy": 20,
   "default_leverage": 2,
-  "check_interval_seconds": 300,
+  "check_interval_seconds": 120,
 
   "trade_pct_of_capital": 0.10,
   "max_concurrent_positions": 5,
