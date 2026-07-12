@@ -1,10 +1,10 @@
 # TradeBot — Half 1: Strategy Analyzer
 
-A simple, clean web app that backtests trading strategies on real Binance data and
-shows **which strategy gives the best profit chance (win rate %)**.
+A simple, clean web app that backtests **29 trading strategies** (long/short + leverage) on
+real Binance data and shows **which strategy gives the best profit chance (win rate %)**.
 
 - ✅ Uses **public** market data only — **no API key, no trading, no risk**.
-- ✅ Analysis only. (Half 2 = execution, built separately.)
+- ✅ Analysis only. (Half 2 = execution + auto-bot — see `README-trader.md`.)
 
 ## Setup (one time)
 
@@ -27,17 +27,22 @@ A browser tab opens. Pick a coin + timeframe, press **Run Backtest**, and read t
 
 | File | Job |
 |------|-----|
-| `app.py` | The web UI + results page |
-| `data.py` | Fetches candles from Binance public API |
-| `strategies.py` | The strategies (EMA, RSI, MACD, Bollinger, Buy & Hold) |
-| `backtest.py` | Runs each strategy on history, computes win rate / return / drawdown |
+| `app.py` | The web UI + results page (filter/sort, ranked table, charts) |
+| `data.py` | Fetches candles from Binance public API (spot + futures) |
+| `indicators.py` | Technical indicators (Supertrend, ADX, ATR, RSI, MACD, …) |
+| `strategies.py` | The 29 strategies (Basic / Medium / Advanced) |
+| `backtest.py` | Runs each strategy on history — return, win rate, trades, drawdown, leverage |
 
-## Strategies included
+## Strategies included (29)
 
-- **EMA Crossover (20/50)** — trend following
-- **RSI (30/70)** — buy oversold, sell overbought
-- **MACD (12/26/9)** — momentum crossover
-- **Bollinger Bands (20,2)** — mean reversion
-- **Buy & Hold** — baseline to compare against
+- **Basic (9):** SMA Cross, EMA Cross, EMA Fast, Price vs 200 EMA, RSI, Stochastic, Williams %R, Momentum, Buy & Hold
+- **Medium (11):** MACD, Bollinger (Mean-Rev + Breakout), CCI, Parabolic SAR, Keltner, Donchian+ADX, VWAP, Heikin-Ashi, TRIX, Awesome Oscillator
+- **Advanced (9):** Supertrend, Supertrend Fusion, Regime-Adaptive, Supertrend+RSI+Volume, Ichimoku, MACD+RSI, ATR Breakout, Dual Momentum, Z-Score
+
+Every strategy can go **long and short**, and the backtest supports **leverage**.
 
 > ⚠️ Backtests show past performance only. Not financial advice.
+
+## The two halves
+- **Half 1 — Analysis** (this file): backtest + rank strategies. No keys, no risk.
+- **Half 2 — Execution + Auto-bot** (`README-trader.md`): connect to Binance, place orders via an MCP server, and run a hands-off auto-trading bot on testnet.
