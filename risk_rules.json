@@ -1,0 +1,6 @@
+{
+  "trading_enabled": true,
+  "max_usdt_per_trade": 50,
+  "max_leverage": 3,
+  "allowed_symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]
+}
