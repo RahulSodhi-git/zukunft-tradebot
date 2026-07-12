@@ -89,12 +89,16 @@ if st.button("▶ Run Backtest", type="primary"):
 
         # ---- Full ranking ----
         st.subheader("All strategies ranked")
+
+        def color_pnl(col):  # green for profit, red for loss (no matplotlib needed)
+            return [f"color: {'#178a3a' if v > 0 else '#c0392b'}; font-weight: 600" for v in col]
+
         st.dataframe(
             table.style.format({
                 "Profit Chance": "{:.0f}%",
                 "Total Return %": "{:.1f}%",
                 "Max Drawdown %": "{:.1f}%",
-            }).background_gradient(subset=["Total Return %"], cmap="Greens"),
+            }).apply(color_pnl, subset=["Total Return %"]),
             use_container_width=True, hide_index=True,
         )
 
