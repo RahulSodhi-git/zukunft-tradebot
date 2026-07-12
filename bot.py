@@ -41,12 +41,12 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
-def step(t, symbol, usdt, r, state):
+def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
     """One decision cycle: manage the open trade, or look for a new one."""
     leverage = r.get("default_leverage", 2)
     min_trades = r.get("min_trades_for_strategy", 20)
 
-    df = get_ohlcv(symbol, TIMEFRAME, HISTORY, closed_only=True)  # fresh data, completed candles only
+    df = get_ohlcv(symbol, timeframe, HISTORY, closed_only=True)  # fresh data, completed candles only
     price = t.futures_price(symbol)
     pos = state.get(symbol)
 
@@ -97,20 +97,20 @@ def step(t, symbol, usdt, r, state):
                     f"TP {tp:.4f}(+{tpp}%) SL {sl:.4f}(-{slp}%) | stops: {stops}")
 
 
-def run_bot(symbol, usdt):
+def run_bot(symbol, usdt, timeframe=TIMEFRAME):
     symbol = symbol.upper()
     t = BinanceTrader()
     interval = rules().get("check_interval_seconds", 300)
     leverage = rules().get("default_leverage", 2)
 
     guards.check_order(symbol, usdt, leverage)  # fail fast if the request itself is unsafe
-    log(f"BOT START | {symbol} | {usdt} USDT | {leverage}x | "
+    log(f"BOT START | {symbol} | {usdt} USDT | {leverage}x | {timeframe} | "
         f"{'TESTNET (fake money)' if t.testnet else 'LIVE (REAL money)'} | check every {interval}s")
     state = load_state()
 
     while True:
         try:
-            step(t, symbol, usdt, rules(), state)
+            step(t, symbol, usdt, rules(), state, timeframe)
         except guards.RiskError as e:
             log(f"BLOCKED by safety rule: {e}")
         except Exception as e:
@@ -120,9 +120,10 @@ def run_bot(symbol, usdt):
 
 if __name__ == "__main__":
     if len(sys.argv) < 3:
-        print("Usage:  python bot.py <SYMBOL> <USDT>\nExample: python bot.py BTCUSDT 50")
+        print("Usage:  python bot.py <SYMBOL> <USDT> [TIMEFRAME]\nExample: python bot.py ETHUSDT 50 4h")
         sys.exit(1)
+    tf = sys.argv[3] if len(sys.argv) > 3 else TIMEFRAME
     try:
-        run_bot(sys.argv[1], float(sys.argv[2]))
+        run_bot(sys.argv[1], float(sys.argv[2]), tf)
     except KeyboardInterrupt:
         print("\nBot stopped by user. Open positions (if any) remain — close them in Claude Desktop or the testnet site.")
