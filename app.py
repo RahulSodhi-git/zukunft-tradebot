@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from data import get_ohlcv
+from data import get_ohlcv, get_symbols
 from strategies import STRATEGIES
 from backtest import run
 
@@ -12,9 +12,20 @@ st.set_page_config(page_title="Crypto Strategy Analyzer", page_icon="📊", layo
 st.title("📊 Crypto Strategy Analyzer")
 st.caption("Backtest long/short + leverage strategies on real Binance data — see which gives the best profit chance.")
 
+
+@st.cache_data(ttl=3600)
+def load_coins():
+    try:
+        return get_symbols()  # every *USDT pair on Binance
+    except Exception:
+        return ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "LINKUSDT"]
+
+
+coins = load_coins()
+
 # ---- Controls ----
 c1, c2, c3, c4 = st.columns(4)
-symbol = c1.selectbox("Coin", ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "LINKUSDT"])
+symbol = c1.selectbox("Coin", coins, index=coins.index("BTCUSDT") if "BTCUSDT" in coins else 0)
 # All timeframes Binance offers, shortest -> longest
 TIMEFRAMES = ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w", "1M"]
 interval = c2.selectbox("Timeframe", TIMEFRAMES, index=TIMEFRAMES.index("1d"))
