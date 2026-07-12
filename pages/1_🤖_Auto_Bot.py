@@ -1,6 +1,7 @@
 """Auto Bot page — suggests the best coins (net of fees) and runs the multi-coin
 auto-trading bot. Runs LOCALLY (needs keys). Testnet by default."""
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -120,14 +121,36 @@ st.subheader("⚙️ Run the bot")
 
 
 def running_pid():
+    """Return the pid string if the bot process is alive — works on Windows AND Linux."""
     if not PID_FILE.exists():
         return None
     pid = PID_FILE.read_text().strip()
     try:
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
-        return pid if pid in out else None
-    except Exception:
+        n = int(pid)
+    except ValueError:
+        return None
+    if os.name == "nt":                       # Windows (your PC)
+        try:
+            out = subprocess.run(["tasklist", "/FI", f"PID eq {n}"], capture_output=True, text=True).stdout
+            return pid if str(n) in out else None
+        except Exception:
+            return pid
+    try:                                      # Linux/Mac (Oracle server)
+        os.kill(n, 0)
         return pid
+    except OSError:
+        return None
+
+
+def stop_pid(pid):
+    n = int(pid)
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/PID", str(n)], capture_output=True)
+    else:
+        try:
+            os.kill(n, signal.SIGTERM)
+        except Exception:
+            pass
 
 
 pid = running_pid()
@@ -139,7 +162,7 @@ if can_trade and not pid and b1.button("▶ Start Auto Bot", type="primary"):
     PID_FILE.write_text(str(p.pid))
     st.rerun()
 if pid and b2.button("⏹ Stop Auto Bot"):
-    subprocess.run(["taskkill", "/F", "/PID", pid], capture_output=True)
+    stop_pid(pid)
     PID_FILE.unlink(missing_ok=True)
     st.rerun()
 if not can_trade:
