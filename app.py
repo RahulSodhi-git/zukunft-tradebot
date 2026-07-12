@@ -64,6 +64,10 @@ if st.button("▶ Run Backtest", type="primary"):
         st.info(f"📅 **Backtest period:** {start:%d %b %Y} → {end:%d %b %Y}  ·  "
                 f"{days} days (~{days/30:.1f} months, {days/365:.1f} years)  ·  {len(df)} candles")
 
+        # ---- Price chart ----
+        st.subheader(f"{symbol} · {interval} price")
+        st.line_chart(df.set_index("time")["close"], height=220)
+
         # ---- Winner (best RELIABLE strategy by return) ----
         rel = full[full["Trades"] >= 10]
         best = (rel if not rel.empty else full).sort_values("Total Return %", ascending=False).iloc[0]
