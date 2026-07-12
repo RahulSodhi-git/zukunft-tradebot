@@ -56,7 +56,7 @@ def run_bot(symbol, usdt):
 
     while True:
         try:
-            df = get_ohlcv(symbol, TIMEFRAME, HISTORY)
+            df = get_ohlcv(symbol, TIMEFRAME, HISTORY, closed_only=True)  # fresh data, completed candles only
             price = t.futures_price(symbol)
             pos = state.get(symbol)
 

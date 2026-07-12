@@ -34,13 +34,16 @@ def _to_df(data):
     return df[["time", "open", "high", "low", "close", "volume"]]
 
 
-def get_ohlcv(symbol="BTCUSDT", interval="1d", limit=500):
+def get_ohlcv(symbol="BTCUSDT", interval="1d", limit=500, closed_only=False):
     symbol = symbol.upper()
     p = {"symbol": symbol, "interval": interval, "limit": limit}
     try:                                    # spot first (cloud-safe)
-        return _to_df(_get(SPOT_HOSTS, "/api/v3/klines", p))
+        df = _to_df(_get(SPOT_HOSTS, "/api/v3/klines", p))
     except Exception:                       # fall back to futures (futures-only coins)
-        return _to_df(_get(FUT_HOSTS, "/fapi/v1/klines", p))
+        df = _to_df(_get(FUT_HOSTS, "/fapi/v1/klines", p))
+    if closed_only and len(df) > 1:         # drop the still-forming last candle
+        df = df.iloc[:-1].reset_index(drop=True)
+    return df
 
 
 def get_symbols(quote="USDT"):
