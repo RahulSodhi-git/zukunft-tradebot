@@ -1,8 +1,11 @@
 """Load config from the .env file. Keys never live in code."""
 import os
+from pathlib import Path
 from dotenv import load_dotenv
 
-load_dotenv()
+# Load tradebot/.env by absolute path, so it works no matter the launch directory
+# (important when an MCP host like Claude Desktop starts this server).
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 USE_TESTNET = os.getenv("USE_TESTNET", "true").lower() == "true"
 DRY_RUN = os.getenv("DRY_RUN", "false").lower() == "true"
