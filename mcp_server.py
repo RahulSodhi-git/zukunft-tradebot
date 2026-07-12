@@ -30,8 +30,15 @@ def get_price(symbol: str) -> str:
 def account_balance() -> dict:
     """Show spot and futures balances, and whether we are on TESTNET or LIVE."""
     t = trader()
+
+    def safe(fn):  # one blank key set shouldn't break the whole call
+        try:
+            return fn()
+        except Exception as e:
+            return {"unavailable": str(e)}
+
     return {"mode": "TESTNET (fake money)" if t.testnet else "LIVE (real money)",
-            "dry_run": t.dry_run, "spot": t.spot_balances(), "futures": t.futures_balance()}
+            "dry_run": t.dry_run, "spot": safe(t.spot_balances), "futures": safe(t.futures_balance)}
 
 
 @mcp.tool()
