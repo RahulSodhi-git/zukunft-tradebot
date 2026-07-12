@@ -8,6 +8,7 @@ import numpy as np
 from data import get_ohlcv
 from strategies import STRATEGIES
 from backtest import run
+from signals import auto_leverage
 
 # Curated liquid universe (Option A) — fast to scan, sensible to trade.
 UNIVERSE = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT",
@@ -31,7 +32,7 @@ def _fetch(task):
         return sym, tf, None
 
 
-def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005):
+def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005, max_leverage=5):
     """Scan the universe → ranked list of best coins to trade (best first)."""
     coins = coins or UNIVERSE
     tasks = [(c, tf) for c in coins for tf in timeframes]
@@ -62,13 +63,17 @@ def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005):
                                 "trades": r["trades"], "win": round(r["win_rate"]),
                                 "dd": round(r["max_dd"], 1), "score": round(sc, 1)}
         if best:
+            dfb = data[(best["symbol"], best["timeframe"])]
+            fnb = STRATEGIES[best["strategy"]][0]
+            best["leverage"] = auto_leverage(dfb, np.asarray(fnb(dfb), float),
+                                             {"max_leverage": max_leverage})
             results.append(best)
     results.sort(key=lambda x: x["score"], reverse=True)
     return results
 
 
 def equity_for(symbol, timeframe, strategy_name, leverage=1, fee=0.0005):
-    """Recompute price + equity curve for one pick (for charts)."""
+    """Recompute price + equity curve for one pick (for charts), at its auto leverage."""
     df = get_ohlcv(symbol, timeframe, CANDLES, closed_only=True)
     fn = STRATEGIES[strategy_name][0]
     return df, run(df, np.asarray(fn(df), float), leverage=leverage, fee=fee)

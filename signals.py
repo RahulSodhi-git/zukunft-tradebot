@@ -26,6 +26,20 @@ def latest_signal(fn, df):
     return int(np.asarray(fn(df), float)[-1])
 
 
+def auto_leverage(df, positions, rules):
+    """Pick the HIGHEST leverage (up to max_leverage) that stayed safe in the backtest —
+    no liquidation and drawdown not worse than -40%. Volatile coins get less, calm coins more."""
+    cap = rules.get("max_leverage", 5)
+    lev = 1
+    for cand in (1, 2, 3, 5):
+        if cand > cap:
+            break
+        r = run(df, positions, leverage=cand)
+        if not r["liquidated"] and r["max_dd"] > -40:
+            lev = cand          # keep the highest that survived safely
+    return lev
+
+
 def auto_tp_sl(df, side, entry_price, rules):
     """Take-profit / stop-loss prices sized from ATR volatility, capped by fail-safes.
     Always returns a real stop-loss. side: +1 long / -1 short."""

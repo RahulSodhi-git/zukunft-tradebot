@@ -13,9 +13,11 @@ import os
 import sys
 import time
 
+import numpy as np
+
 from data import get_ohlcv
 from strategies import STRATEGIES
-from signals import pick_best_strategy, latest_signal, auto_tp_sl
+from signals import pick_best_strategy, latest_signal, auto_tp_sl, auto_leverage
 from trader.client import BinanceTrader
 from trader import guards
 
@@ -43,7 +45,6 @@ def log(msg):
 
 def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
     """One decision cycle: manage the open trade, or look for a new one."""
-    leverage = r.get("default_leverage", 2)
     min_trades = r.get("min_trades_for_strategy", 20)
 
     df = get_ohlcv(symbol, timeframe, HISTORY, closed_only=True)  # fresh data, completed candles only
@@ -82,18 +83,20 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
             log(f"{symbol}: no reliable+profitable strategy right now → staying flat")
         else:
             name, fn, ret, ntr, win = best
-            sig = latest_signal(fn, df)
+            parr = np.asarray(fn(df), float)
+            sig = int(parr[-1])
             if sig == 0:
                 log(f"{symbol}: best = {name} (+{ret:.0f}%, {ntr} trades) but signal Flat → wait")
             else:
+                leverage = auto_leverage(df, parr, r)  # auto, capped by max_leverage
                 guards.check_order(symbol, usdt, leverage)
                 tp, sl, tpp, slp = auto_tp_sl(df, sig, price, r)
                 t.futures_market_order(symbol, "BUY" if sig > 0 else "SELL", usdt, leverage)
                 stops = t.place_stops(symbol, sig, tp, sl)
                 state[symbol] = {"side": sig, "entry": price, "tp": tp, "sl": sl,
-                                 "strategy": name, "timeframe": timeframe}
+                                 "strategy": name, "timeframe": timeframe, "leverage": leverage}
                 save_state(state)
-                log(f"OPEN {symbol} {'LONG' if sig > 0 else 'SHORT'} {usdt}USDT {leverage}x "
+                log(f"OPEN {symbol} {'LONG' if sig > 0 else 'SHORT'} {usdt}USDT {leverage}x(auto) "
                     f"via {name} (+{ret:.0f}%, {ntr} trades) | entry {price:.4f} "
                     f"TP {tp:.4f}(+{tpp}%) SL {sl:.4f}(-{slp}%) | stops: {stops}")
 

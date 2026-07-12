@@ -36,7 +36,8 @@ capital = c1.number_input("Initial capital (USDT)", 100, 1_000_000, 1000, step=1
 max_coins = c2.slider("Max coins to trade at once", 1, 10, 5)
 trade_size = round(capital * 0.10, 2)
 st.info(f"💵 Each trade = **10% of capital = {trade_size} USDT** (fail-safe max). "
-        f"Up to {max_coins} coins → at most {max_coins*10}% of capital deployed.")
+        f"Up to {max_coins} coins → at most {max_coins*10}% of capital deployed. "
+        f"**Leverage is auto-picked** from backtesting (max 5x, safest-first).")
 
 
 # ---------------- scan & suggest ----------------
@@ -57,19 +58,21 @@ if ranked:
     st.subheader("🏆 Best coins to trade right now (ranked)")
     df = pd.DataFrame(ranked)
     show = df.assign(Signal=df["signal"].map(DIR)).rename(columns={
-        "symbol": "Coin", "timeframe": "TF", "strategy": "Strategy", "net": "Net %",
-        "gross": "Gross %", "fees": "Fees %", "trades": "Trades", "win": "Win %",
-        "dd": "Max DD %", "score": "Score"})[
-        ["Coin", "TF", "Strategy", "Signal", "Net %", "Fees %", "Trades", "Win %", "Max DD %", "Score"]]
+        "symbol": "Coin", "timeframe": "TF", "strategy": "Strategy", "leverage": "Lev",
+        "net": "Net %", "gross": "Gross %", "fees": "Fees %", "trades": "Trades", "win": "Win %",
+        "dd": "Max DD %", "score": "Score"})
+    show["Lev"] = show["Lev"].astype(str) + "x"
+    show = show[["Coin", "TF", "Strategy", "Signal", "Lev", "Net %", "Fees %", "Trades", "Win %", "Max DD %", "Score"]]
 
     top = show.iloc[0]
-    m = st.columns(6)
+    m = st.columns(7)
     m[0].metric("Top coin", top["Coin"])
     m[1].metric("Timeframe", top["TF"])
     m[2].metric("Signal", top["Signal"])
-    m[3].metric("Net return", f"{top['Net %']}%")
-    m[4].metric("Trades", f"{top['Trades']}")
-    m[5].metric("Win rate", f"{top['Win %']}%")
+    m[3].metric("Leverage", top["Lev"])
+    m[4].metric("Net return", f"{top['Net %']}%")
+    m[5].metric("Trades", f"{top['Trades']}")
+    m[6].metric("Win rate", f"{top['Win %']}%")
 
     st.dataframe(
         show.head(max_coins * 2).style.apply(
@@ -82,7 +85,7 @@ if ranked:
     # charts for the top pick
     from autobot import equity_for
     best = ranked[0]
-    d, r = equity_for(best["symbol"], best["timeframe"], best["strategy"])
+    d, r = equity_for(best["symbol"], best["timeframe"], best["strategy"], leverage=best["leverage"])
     g1, g2 = st.columns(2)
     g1.subheader(f"{best['symbol']} · {best['timeframe']} price")
     g1.line_chart(d.set_index("time")["close"], height=240)
