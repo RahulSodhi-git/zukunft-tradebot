@@ -1,5 +1,8 @@
 """Auto coin-picker: scan many coins across timeframes, backtest all strategies
-(NET of fees), and rank which coin+timeframe+strategy is best to trade right now."""
+(NET of fees), and rank which coin+timeframe+strategy is best to trade right now.
+Network fetches run in parallel (the slow part), so a full scan takes ~15-30s."""
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 
 from data import get_ohlcv
@@ -11,50 +14,61 @@ UNIVERSE = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT",
             "ADAUSDT", "AVAXUSDT", "LINKUSDT", "LTCUSDT", "DOTUSDT", "TRXUSDT",
             "ATOMUSDT", "NEARUSDT", "APTUSDT", "ARBUSDT", "OPUSDT", "SUIUSDT",
             "INJUSDT", "TIAUSDT"]
-TIMEFRAMES = ("1h", "2h", "4h", "1d")
+TIMEFRAMES = ("4h", "1d")   # swing timeframes — fewer fetches, less noise
+CANDLES = 400
 
 
 def _score(net, trades, win):
     """Reward net profit + reliability (more trades) + win rate."""
-    reliability = 0.5 + 0.5 * min(trades / 40, 1.0)
-    return net * reliability * (win / 100 + 0.5)
+    return net * (0.5 + 0.5 * min(trades / 40, 1.0)) * (win / 100 + 0.5)
 
 
-def best_for(symbol, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005):
-    """Best (timeframe, strategy) for one coin. Returns a dict or None."""
-    best = None
-    for tf in timeframes:
-        try:
-            df = get_ohlcv(symbol, tf, 500, closed_only=True)
-        except Exception:
-            continue
-        for name, (fn, level) in STRATEGIES.items():
-            if name == "Buy & Hold":
-                continue
-            r = run(df, np.asarray(fn(df), float), fee=fee)
-            if r["trades"] >= min_trades and r["return_pct"] > 0:
-                sc = _score(r["return_pct"], r["trades"], r["win_rate"])
-                if best is None or sc > best["score"]:
-                    best = {"symbol": symbol, "timeframe": tf, "strategy": name,
-                            "signal": int(np.asarray(fn(df), float)[-1]),
-                            "net": round(r["return_pct"], 1), "gross": round(r["gross_return_pct"], 1),
-                            "fees": r["fees_pct"], "trades": r["trades"],
-                            "win": round(r["win_rate"]), "dd": round(r["max_dd"], 1),
-                            "score": round(sc, 1)}
-    return best
+def _fetch(task):
+    sym, tf = task
+    try:
+        return sym, tf, get_ohlcv(sym, tf, CANDLES, closed_only=True)
+    except Exception:
+        return sym, tf, None
 
 
 def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005):
-    """Scan the universe → ranked list (best coin to trade first)."""
+    """Scan the universe → ranked list of best coins to trade (best first)."""
     coins = coins or UNIVERSE
-    out = [b for b in (best_for(c, timeframes, min_trades, fee) for c in coins) if b]
-    out.sort(key=lambda x: x["score"], reverse=True)
-    return out
+    tasks = [(c, tf) for c in coins for tf in timeframes]
+    data = {}
+    with ThreadPoolExecutor(max_workers=12) as ex:      # parallel network fetches
+        for sym, tf, df in ex.map(_fetch, tasks):
+            if df is not None and len(df) > 50:
+                data[(sym, tf)] = df
+
+    results = []
+    for c in coins:
+        best = None
+        for tf in timeframes:
+            df = data.get((c, tf))
+            if df is None:
+                continue
+            for name, (fn, level) in STRATEGIES.items():
+                if name == "Buy & Hold":
+                    continue
+                pos = np.asarray(fn(df), float)
+                r = run(df, pos, fee=fee)
+                if r["trades"] >= min_trades and r["return_pct"] > 0:
+                    sc = _score(r["return_pct"], r["trades"], r["win_rate"])
+                    if best is None or sc > best["score"]:
+                        best = {"symbol": c, "timeframe": tf, "strategy": name,
+                                "signal": int(pos[-1]), "net": round(r["return_pct"], 1),
+                                "gross": round(r["gross_return_pct"], 1), "fees": r["fees_pct"],
+                                "trades": r["trades"], "win": round(r["win_rate"]),
+                                "dd": round(r["max_dd"], 1), "score": round(sc, 1)}
+        if best:
+            results.append(best)
+    results.sort(key=lambda x: x["score"], reverse=True)
+    return results
 
 
 def equity_for(symbol, timeframe, strategy_name, leverage=1, fee=0.0005):
     """Recompute price + equity curve for one pick (for charts)."""
-    df = get_ohlcv(symbol, timeframe, 500, closed_only=True)
+    df = get_ohlcv(symbol, timeframe, CANDLES, closed_only=True)
     fn = STRATEGIES[strategy_name][0]
-    r = run(df, np.asarray(fn(df), float), leverage=leverage, fee=fee)
-    return df, r
+    return df, run(df, np.asarray(fn(df), float), leverage=leverage, fee=fee)
