@@ -62,9 +62,12 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
 
     if pos:  # ---- manage the open trade (TRAILING stop) ----
         side = pos["side"]
-        fn = STRATEGIES[pos["strategy"]][0]
-        cur = latest_signal(fn, df)
-        flipped = cur != side and cur != 0
+        strat = pos.get("strategy")
+        if strat and strat in STRATEGIES:
+            cur = latest_signal(STRATEGIES[strat][0], df)
+            flipped = cur != side and cur != 0
+        else:
+            flipped = False               # news trade: no strategy → exit only on trailing stop
         peak = pos.get("peak", pos["entry"])
         trail = pos.get("trail_pct", 2.0)
         if side > 0:                                   # long: peak = highest price seen
@@ -120,17 +123,69 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                     f"SL {sl:.4f}(-{slp}%) | trailing {slp}% | stops: {stops}")
 
 
+def _open_news_trade(t, symbol, direction, usdt, r, state, headline):
+    """Open a trade purely on a news signal (no strategy). Uses its own extra slot."""
+    try:
+        leverage = min(r.get("news_leverage", 2), r.get("max_leverage", 5))
+        guards.check_order(symbol, usdt, leverage)
+        price = t.futures_price(symbol)
+        sl_pct = r.get("news_stop_loss_pct", 3.0)
+        sl = price * (1 - sl_pct / 100) if direction > 0 else price * (1 + sl_pct / 100)
+        t.futures_market_order(symbol, "BUY" if direction > 0 else "SELL", usdt, leverage)
+        t.place_stops(symbol, direction, None, sl)
+        state[symbol] = {"side": direction, "entry": price, "sl": sl, "peak": price,
+                         "trail_pct": sl_pct, "news": True, "headline": headline,
+                         "leverage": leverage, "timeframe": "4h"}
+        save_state(state)
+        log(f"NEWS TRADE {symbol} {'LONG' if direction > 0 else 'SHORT'} {usdt}USDT {leverage}x | {headline}")
+        return True
+    except guards.RiskError as e:
+        log(f"news trade blocked ({symbol}): {e}")
+    except Exception as e:
+        log(f"news trade error ({symbol}): {e}")
+    return False
+
+
+def _do_news_trades(t, r, state, usdt, seen):
+    """Check news; open news trades in their OWN extra slot(s), even if regular slots are full."""
+    free = r.get("news_slots", 1) - sum(1 for v in state.values() if v.get("news"))
+    if free <= 0:
+        return
+    try:
+        from news import get_news_signals
+        signals = get_news_signals(max_age_min=r.get("news_max_age_min", 30),
+                                   min_sentiment=r.get("news_min_sentiment", 1))
+    except Exception as e:
+        log(f"news check failed: {e}")
+        return
+    if len(seen) > 1000:
+        seen.clear()
+    for ns in signals:
+        if free <= 0:
+            break
+        if ns["id"] in seen:
+            continue
+        seen.add(ns["id"])
+        if ns["symbol"] in state:            # already trading this coin
+            continue
+        if _open_news_trade(t, ns["symbol"], ns["direction"], usdt, r, state, ns["headline"]):
+            free -= 1
+
+
 def run_auto(capital, max_coins=None):
-    """Fully automatic multi-coin mode: auto-pick best coins + timeframe, trade up to N at once."""
+    """Fully automatic multi-coin mode: auto-pick best coins + timeframe, trade up to N at once,
+    plus a separate extra slot for news-driven trades."""
     from autobot import scan_and_rank, UNIVERSE
     t = BinanceTrader()
     r = rules()
     interval = r.get("check_interval_seconds", 300)
-    maxc = max_coins or r.get("max_concurrent_positions", 5)
+    maxc = max_coins or r.get("max_concurrent_positions", 10)
     pct = r.get("trade_pct_of_capital", 0.10)
-    log(f"AUTO BOT START | capital {capital} USDT | {pct*100:.0f}% per trade | up to {maxc} coins | "
+    log(f"AUTO BOT START | capital {capital} USDT | {pct*100:.0f}% per trade | up to {maxc} coins "
+        f"(+{r.get('news_slots', 1)} news slot) | "
         f"{'TESTNET (fake money)' if t.testnet else 'LIVE (REAL money)'} | check every {interval}s")
     state = load_state()
+    seen_news = set()
 
     while True:
         try:
@@ -138,13 +193,14 @@ def run_auto(capital, max_coins=None):
             universe = r.get("allowed_symbols") or UNIVERSE
             trade_usdt = round(min(capital * r.get("trade_pct_of_capital", 0.10),
                                    r.get("max_usdt_per_trade", 500)), 2)
-            # 1) manage every open position
+            # 1) manage every open position (regular + news)
             for sym in list(state.keys()):
                 step(t, sym, trade_usdt, r, state, state[sym].get("timeframe", "4h"))
-            # 2) fill free slots with the best-ranked coins
-            slots = maxc - len(state)
+            # 2) fill REGULAR slots with best-ranked coins (news trades don't use these)
+            regular = sum(1 for v in state.values() if not v.get("news"))
+            slots = maxc - regular
             if slots > 0:
-                log(f"Scanning {len(universe)} coins for the best setups… ({slots} slot(s) free)")
+                log(f"Scanning for the best setups… ({slots} regular slot(s) free)")
                 for pick in scan_and_rank(universe, min_trades=r.get("min_trades_for_strategy", 20)):
                     if slots <= 0:
                         break
@@ -153,8 +209,9 @@ def run_auto(capital, max_coins=None):
                     step(t, pick["symbol"], trade_usdt, r, state, pick["timeframe"])
                     if pick["symbol"] in state:
                         slots -= 1
-            else:
-                log(f"All {maxc} slots full — managing open trades only")
+            # 3) NEWS trades — separate extra slot, even when the 10 regular slots are full
+            if r.get("news_enabled", True):
+                _do_news_trades(t, r, state, trade_usdt, seen_news)
         except guards.RiskError as e:
             log(f"BLOCKED by safety rule: {e}")
         except Exception as e:

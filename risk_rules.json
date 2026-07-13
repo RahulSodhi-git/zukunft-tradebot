@@ -10,7 +10,14 @@
   "check_interval_seconds": 120,
 
   "trade_pct_of_capital": 0.10,
-  "max_concurrent_positions": 5,
+  "max_concurrent_positions": 10,
+
+  "news_enabled": true,
+  "news_slots": 1,
+  "news_leverage": 2,
+  "news_stop_loss_pct": 3.0,
+  "news_max_age_min": 30,
+  "news_min_sentiment": 1,
 
   "failsafe_max_stop_loss_pct": 3.0,
   "failsafe_max_take_profit_pct": 10.0
