@@ -190,7 +190,7 @@ def run_auto(capital, max_coins=None):
     while True:
         try:
             r = rules()
-            universe = r.get("allowed_symbols") or UNIVERSE
+            coins = r.get("allowed_symbols") or None       # empty list → dynamic all-coins scan
             trade_usdt = round(min(capital * r.get("trade_pct_of_capital", 0.10),
                                    r.get("max_usdt_per_trade", 500)), 2)
             # 1) manage every open position (regular + news)
@@ -201,7 +201,8 @@ def run_auto(capital, max_coins=None):
             slots = maxc - regular
             if slots > 0:
                 log(f"Scanning for the best setups… ({slots} regular slot(s) free)")
-                for pick in scan_and_rank(universe, min_trades=r.get("min_trades_for_strategy", 20)):
+                for pick in scan_and_rank(coins, min_trades=r.get("min_trades_for_strategy", 20),
+                                          coin_limit=r.get("scan_coin_limit", 120)):
                     if slots <= 0:
                         break
                     if pick["symbol"] in state or pick["signal"] == 0:

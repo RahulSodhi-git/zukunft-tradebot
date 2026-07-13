@@ -33,17 +33,18 @@ def _fetch(task):
 
 
 def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005,
-                  max_leverage=5, high_vol=15):
-    """Scan majors + high-volatility small caps → ranked list of best coins to trade.
+                  max_leverage=5, coin_limit=120):
+    """Scan ALL liquid coins (dynamic, ranked by volume) → ranked best coins to trade.
+    coin_limit caps how many of the most-liquid coins to scan (0 = every liquid coin).
     Each pick includes 'confirmations' = how many strategies agree on the direction."""
-    coins = list(coins or UNIVERSE)
-    if high_vol:
-        from data import high_volatility_coins
-        coins += high_volatility_coins(n=high_vol, exclude=set(coins))   # add volatile small caps
+    if coins is None:
+        from data import tradeable_universe
+        coins = tradeable_universe(limit=coin_limit) or list(UNIVERSE)   # dynamic, no fixed list
+    coins = list(coins)
 
     tasks = [(c, tf) for c in coins for tf in timeframes]
     data = {}
-    with ThreadPoolExecutor(max_workers=12) as ex:      # parallel network fetches
+    with ThreadPoolExecutor(max_workers=24) as ex:      # parallel network fetches
         for sym, tf, df in ex.map(_fetch, tasks):
             if df is not None and len(df) > 50:
                 data[(sym, tf)] = df

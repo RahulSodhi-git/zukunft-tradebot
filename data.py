@@ -46,6 +46,29 @@ def get_ohlcv(symbol="BTCUSDT", interval="1d", limit=500, closed_only=False):
     return df
 
 
+def tradeable_universe(min_quote_volume=1_000_000, limit=0):
+    """ALL USDT perpetual futures with real 24h volume, ranked most-liquid first.
+    Fully dynamic — no fixed list. limit=0 means every liquid coin; limit=N caps to top N."""
+    try:
+        data = _get(FUT_HOSTS, "/fapi/v1/ticker/24hr", {})
+    except Exception:
+        return []
+    rows = []
+    for d in data:
+        s = d.get("symbol", "")
+        if not s.endswith("USDT"):
+            continue
+        try:
+            vol = float(d["quoteVolume"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if vol >= min_quote_volume:
+            rows.append((s, vol))
+    rows.sort(key=lambda x: x[1], reverse=True)          # most liquid first
+    syms = [s for s, _ in rows]
+    return syms[:limit] if limit else syms
+
+
 def high_volatility_coins(n=15, min_quote_volume=5_000_000, exclude=()):
     """Most volatile USDT perpetual futures by 24h price move, but liquid enough to trade.
     Adds high-vol small caps to the bot's scan. Needs non-US access (futures endpoint)."""

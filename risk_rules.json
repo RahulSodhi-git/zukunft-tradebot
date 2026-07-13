@@ -6,6 +6,7 @@
 
   "min_trades_for_strategy": 20,
   "min_confirmations": 3,
+  "scan_coin_limit": 120,
   "default_leverage": 2,
   "check_interval_seconds": 120,
 

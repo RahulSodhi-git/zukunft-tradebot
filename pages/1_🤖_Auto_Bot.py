@@ -73,7 +73,7 @@ def scan():
 
 
 if st.button("🔍 Scan & suggest best coins to trade", type="primary"):
-    with st.spinner("Backtesting ~20 coins across timeframes (net of fees)… ~30–60s"):
+    with st.spinner("Backtesting ALL active coins across timeframes (net of fees)… this can take 1–3 min"):
         st.session_state["ranked"] = scan()
 
 ranked = st.session_state.get("ranked")
