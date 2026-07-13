@@ -46,6 +46,30 @@ def get_ohlcv(symbol="BTCUSDT", interval="1d", limit=500, closed_only=False):
     return df
 
 
+def high_volatility_coins(n=15, min_quote_volume=5_000_000, exclude=()):
+    """Most volatile USDT perpetual futures by 24h price move, but liquid enough to trade.
+    Adds high-vol small caps to the bot's scan. Needs non-US access (futures endpoint)."""
+    try:
+        data = _get(FUT_HOSTS, "/fapi/v1/ticker/24hr", {})
+    except Exception:
+        return []
+    exclude = set(exclude)
+    rows = []
+    for d in data:
+        s = d.get("symbol", "")
+        if not s.endswith("USDT") or s in exclude:
+            continue
+        try:
+            change = abs(float(d["priceChangePercent"]))   # volatility proxy
+            volume = float(d["quoteVolume"])                # liquidity filter (avoid dead coins)
+        except (KeyError, ValueError, TypeError):
+            continue
+        if volume >= min_quote_volume:
+            rows.append((s, change))
+    rows.sort(key=lambda x: x[1], reverse=True)
+    return [s for s, _ in rows[:n]]
+
+
 def get_symbols(quote="USDT"):
     """All actively trading spot + futures perpetual pairs for a quote asset."""
     out = set()

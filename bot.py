@@ -82,11 +82,15 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
         if not best:
             log(f"{symbol}: no reliable+profitable strategy right now → staying flat")
         else:
-            name, fn, ret, ntr, win = best
+            name, fn, ret, ntr = best["name"], best["fn"], best["ret"], best["trades"]
+            conf, need = best["confirmations"], r.get("min_confirmations", 3)
             parr = np.asarray(fn(df), float)
             sig = int(parr[-1])
             if sig == 0:
                 log(f"{symbol}: best = {name} (+{ret:.0f}%, {ntr} trades) but signal Flat → wait")
+            elif conf < need:                          # require multi-strategy agreement
+                log(f"{symbol}: {name} says {'LONG' if sig > 0 else 'SHORT'} but only {conf} "
+                    f"strategies agree (need {need}) → skip")
             else:
                 leverage = auto_leverage(df, parr, r)  # auto, capped by max_leverage
                 guards.check_order(symbol, usdt, leverage)
@@ -97,7 +101,7 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                                  "strategy": name, "timeframe": timeframe, "leverage": leverage}
                 save_state(state)
                 log(f"OPEN {symbol} {'LONG' if sig > 0 else 'SHORT'} {usdt}USDT {leverage}x(auto) "
-                    f"via {name} (+{ret:.0f}%, {ntr} trades) | entry {price:.4f} "
+                    f"via {name} (+{ret:.0f}%, {ntr} trades, {conf} agree) | entry {price:.4f} "
                     f"TP {tp:.4f}(+{tpp}%) SL {sl:.4f}(-{slp}%) | stops: {stops}")
 
 

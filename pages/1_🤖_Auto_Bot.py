@@ -82,10 +82,10 @@ if ranked:
     d = pd.DataFrame(ranked)
     show = d.assign(Signal=d["signal"].map(DIR)).rename(columns={
         "symbol": "Coin", "timeframe": "TF", "strategy": "Strategy", "leverage": "Lev",
-        "net": "Net %", "fees": "Fees %", "trades": "Trades", "win": "Win %",
-        "dd": "Max DD %", "score": "Score"})
+        "confirmations": "Agree", "net": "Net %", "fees": "Fees %", "trades": "Trades",
+        "win": "Win %", "dd": "Max DD %", "score": "Score"})
     show["Lev"] = show["Lev"].astype(str) + "x"
-    show = show[["Coin", "TF", "Strategy", "Signal", "Lev", "Net %", "Fees %",
+    show = show[["Coin", "TF", "Strategy", "Signal", "Agree", "Lev", "Net %", "Fees %",
                  "Trades", "Win %", "Max DD %", "Score"]]
 
     top = show.iloc[0]

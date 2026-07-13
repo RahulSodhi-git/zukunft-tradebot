@@ -32,9 +32,15 @@ def _fetch(task):
         return sym, tf, None
 
 
-def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005, max_leverage=5):
-    """Scan the universe → ranked list of best coins to trade (best first)."""
-    coins = coins or UNIVERSE
+def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005,
+                  max_leverage=5, high_vol=15):
+    """Scan majors + high-volatility small caps → ranked list of best coins to trade.
+    Each pick includes 'confirmations' = how many strategies agree on the direction."""
+    coins = list(coins or UNIVERSE)
+    if high_vol:
+        from data import high_volatility_coins
+        coins += high_volatility_coins(n=high_vol, exclude=set(coins))   # add volatile small caps
+
     tasks = [(c, tf) for c in coins for tf in timeframes]
     data = {}
     with ThreadPoolExecutor(max_workers=12) as ex:      # parallel network fetches
@@ -49,19 +55,25 @@ def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005, 
             df = data.get((c, tf))
             if df is None:
                 continue
+            sigs, tf_best = {}, None
             for name, (fn, level) in STRATEGIES.items():
                 if name == "Buy & Hold":
                     continue
                 pos = np.asarray(fn(df), float)
+                sigs[name] = int(pos[-1])
                 r = run(df, pos, fee=fee)
                 if r["trades"] >= min_trades and r["return_pct"] > 0:
                     sc = _score(r["return_pct"], r["trades"], r["win_rate"])
-                    if best is None or sc > best["score"]:
-                        best = {"symbol": c, "timeframe": tf, "strategy": name,
-                                "signal": int(pos[-1]), "net": round(r["return_pct"], 1),
-                                "gross": round(r["gross_return_pct"], 1), "fees": r["fees_pct"],
-                                "trades": r["trades"], "win": round(r["win_rate"]),
-                                "dd": round(r["max_dd"], 1), "score": round(sc, 1)}
+                    if tf_best is None or sc > tf_best["score"]:
+                        tf_best = {"symbol": c, "timeframe": tf, "strategy": name,
+                                   "signal": int(pos[-1]), "net": round(r["return_pct"], 1),
+                                   "gross": round(r["gross_return_pct"], 1), "fees": r["fees_pct"],
+                                   "trades": r["trades"], "win": round(r["win_rate"]),
+                                   "dd": round(r["max_dd"], 1), "score": round(sc, 1)}
+            if tf_best:
+                tf_best["confirmations"] = sum(1 for v in sigs.values() if v == tf_best["signal"])
+                if best is None or tf_best["score"] > best["score"]:
+                    best = tf_best
         if best:
             dfb = data[(best["symbol"], best["timeframe"])]
             fnb = STRATEGIES[best["strategy"]][0]

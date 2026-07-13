@@ -2,12 +2,10 @@
   "trading_enabled": true,
   "max_usdt_per_trade": 500,
   "max_leverage": 5,
-  "allowed_symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT",
-                      "ADAUSDT", "AVAXUSDT", "LINKUSDT", "LTCUSDT", "DOTUSDT", "TRXUSDT",
-                      "ATOMUSDT", "NEARUSDT", "APTUSDT", "ARBUSDT", "OPUSDT", "SUIUSDT",
-                      "INJUSDT", "TIAUSDT"],
+  "allowed_symbols": [],
 
   "min_trades_for_strategy": 20,
+  "min_confirmations": 3,
   "default_leverage": 2,
   "check_interval_seconds": 120,
 

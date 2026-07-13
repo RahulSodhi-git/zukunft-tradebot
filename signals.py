@@ -8,16 +8,23 @@ from indicators import atr
 
 
 def pick_best_strategy(df, min_trades=20):
-    """Backtest all strategies; return the best one that is BOTH reliable and profitable.
-    Returns (name, fn, return_pct, trades, win_rate) or None if nothing qualifies."""
+    """Best reliable + profitable strategy, PLUS how many strategies confirm its signal.
+    Returns a dict {name, fn, ret, trades, win, signal, confirmations} or None."""
     best = None
+    sigs = {}
     for name, (fn, level) in STRATEGIES.items():
         if name == "Buy & Hold":
             continue
-        r = run(df, np.asarray(fn(df), float))
+        pos = np.asarray(fn(df), float)
+        sigs[name] = int(pos[-1])                     # each strategy's latest vote
+        r = run(df, pos)
         if r["trades"] >= min_trades and r["return_pct"] > 0:
-            if best is None or r["return_pct"] > best[2]:
-                best = (name, fn, r["return_pct"], r["trades"], r["win_rate"])
+            if best is None or r["return_pct"] > best["ret"]:
+                best = {"name": name, "fn": fn, "ret": r["return_pct"],
+                        "trades": r["trades"], "win": r["win_rate"], "signal": int(pos[-1])}
+    if best is None:
+        return None
+    best["confirmations"] = sum(1 for v in sigs.values() if v == best["signal"])
     return best
 
 
