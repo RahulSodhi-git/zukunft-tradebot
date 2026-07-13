@@ -40,7 +40,11 @@ def save_state(s):
 
 
 def log(msg):
-    print(time.strftime("%H:%M:%S"), msg, flush=True)
+    line = f"{time.strftime('%H:%M:%S')} {msg}"
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:                     # Windows cp1252 console can't print some chars
+        print(line.encode("ascii", "replace").decode("ascii"), flush=True)
 
 
 def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
@@ -67,7 +71,7 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
             cur = latest_signal(STRATEGIES[strat][0], df)
             flipped = cur != side and cur != 0
         else:
-            flipped = False               # news trade: no strategy → exit only on trailing stop
+            flipped = False               # news trade: no strategy -> exit only on trailing stop
         peak = pos.get("peak", pos["entry"])
         trail = pos.get("trail_pct", 2.0)
         if side > 0:                                   # long: peak = highest price seen
@@ -97,17 +101,17 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
     else:  # ---- flat: look for a new trade ----
         best = pick_best_strategy(df, min_trades)
         if not best:
-            log(f"{symbol}: no reliable+profitable strategy right now → staying flat")
+            log(f"{symbol}: no reliable+profitable strategy right now -> staying flat")
         else:
             name, fn, ret, ntr = best["name"], best["fn"], best["ret"], best["trades"]
             conf, need = best["confirmations"], r.get("min_confirmations", 3)
             parr = np.asarray(fn(df), float)
             sig = int(parr[-1])
             if sig == 0:
-                log(f"{symbol}: best = {name} (+{ret:.0f}%, {ntr} trades) but signal Flat → wait")
+                log(f"{symbol}: best = {name} (+{ret:.0f}%, {ntr} trades) but signal Flat -> wait")
             elif conf < need:                          # require multi-strategy agreement
                 log(f"{symbol}: {name} says {'LONG' if sig > 0 else 'SHORT'} but only {conf} "
-                    f"strategies agree (need {need}) → skip")
+                    f"strategies agree (need {need}) -> skip")
             else:
                 leverage = auto_leverage(df, parr, r)  # auto, capped by max_leverage
                 guards.check_order(symbol, usdt, leverage)
@@ -190,7 +194,7 @@ def run_auto(capital, max_coins=None):
     while True:
         try:
             r = rules()
-            coins = r.get("allowed_symbols") or None       # empty list → dynamic all-coins scan
+            coins = r.get("allowed_symbols") or None       # empty list -> dynamic all-coins scan
             trade_usdt = round(min(capital * r.get("trade_pct_of_capital", 0.10),
                                    r.get("max_usdt_per_trade", 500)), 2)
             # 1) manage every open position (regular + news)
