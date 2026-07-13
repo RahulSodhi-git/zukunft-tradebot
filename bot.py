@@ -47,6 +47,29 @@ def log(msg):
         print(line.encode("ascii", "replace").decode("ascii"), flush=True)
 
 
+def _record_close(pos, symbol, exit_price, reason):
+    """Write a full row to trade_history.csv when a trade closes."""
+    try:
+        from history import record
+        entry, side, lev = pos["entry"], pos["side"], pos.get("leverage", 1)
+        move = (exit_price / entry - 1) * 100 * side
+        record({
+            "open_time": pos.get("open_time", ""),
+            "close_time": time.strftime("%Y-%m-%d %H:%M"),
+            "coin": symbol, "side": "LONG" if side > 0 else "SHORT",
+            "type": "news" if pos.get("news") else "strategy",
+            "strategy": pos.get("strategy", "news"),
+            "timeframe": pos.get("timeframe", ""),
+            "leverage": lev, "confirmations": pos.get("confirmations", ""),
+            "expected_return_%": pos.get("expected_return", ""),
+            "entry": round(entry, 6), "exit": round(exit_price, 6),
+            "price_move_%": round(move, 2), "pnl_%": round(move * lev, 2),
+            "exit_reason": reason,
+        })
+    except Exception as e:
+        log(f"history record failed ({symbol}): {e}")
+
+
 def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
     """One decision cycle: manage the open trade, or look for a new one."""
     min_trades = r.get("min_trades_for_strategy", 20)
@@ -59,6 +82,7 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
     live = {p["symbol"] for p in t.futures_positions()}
     if pos and symbol not in live:
         log(f"{symbol}: position already closed on exchange (TP/SL hit). Resetting.")
+        _record_close(pos, symbol, price, "closed on exchange")
         t.cancel_open_orders(symbol)
         state.pop(symbol, None)
         save_state(state)
@@ -87,6 +111,7 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
             save_state(state)
         reason = "trailing-stop" if hit else ("signal-flip" if flipped else None)
         if reason:
+            _record_close(pos, symbol, price, reason)
             t.close_futures(symbol)
             t.cancel_open_orders(symbol)
             state.pop(symbol, None)
@@ -120,7 +145,8 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 stops = t.place_stops(symbol, sig, None, sl)   # hard SL only; trailing runs in the loop
                 state[symbol] = {"side": sig, "entry": price, "sl": sl, "peak": price,
                                  "trail_pct": slp, "strategy": name, "timeframe": timeframe,
-                                 "leverage": leverage}
+                                 "leverage": leverage, "open_time": time.strftime("%Y-%m-%d %H:%M"),
+                                 "expected_return": round(ret, 1), "confirmations": conf}
                 save_state(state)
                 log(f"OPEN {symbol} {'LONG' if sig > 0 else 'SHORT'} {usdt}USDT {leverage}x(auto) "
                     f"via {name} (+{ret:.0f}%, {ntr} trades, {conf} agree) | entry {price:.4f} "
@@ -139,7 +165,8 @@ def _open_news_trade(t, symbol, direction, usdt, r, state, headline):
         t.place_stops(symbol, direction, None, sl)
         state[symbol] = {"side": direction, "entry": price, "sl": sl, "peak": price,
                          "trail_pct": sl_pct, "news": True, "headline": headline,
-                         "leverage": leverage, "timeframe": "4h"}
+                         "leverage": leverage, "timeframe": "4h",
+                         "open_time": time.strftime("%Y-%m-%d %H:%M")}
         save_state(state)
         log(f"NEWS TRADE {symbol} {'LONG' if direction > 0 else 'SHORT'} {usdt}USDT {leverage}x | {headline}")
         return True

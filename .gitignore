@@ -7,3 +7,4 @@ __pycache__/
 bot_state.json
 bot.pid
 bot.log
+trade_history.csv
