@@ -197,9 +197,12 @@ def run_auto(capital, max_coins=None):
             coins = r.get("allowed_symbols") or None       # empty list -> dynamic all-coins scan
             trade_usdt = round(min(capital * r.get("trade_pct_of_capital", 0.10),
                                    r.get("max_usdt_per_trade", 500)), 2)
-            # 1) manage every open position (regular + news)
+            # 1) manage every open position (regular + news) — isolate each coin
             for sym in list(state.keys()):
-                step(t, sym, trade_usdt, r, state, state[sym].get("timeframe", "4h"))
+                try:
+                    step(t, sym, trade_usdt, r, state, state[sym].get("timeframe", "4h"))
+                except Exception as e:
+                    log(f"manage {sym} skipped this cycle: {e}")
             # 2) fill REGULAR slots with best-ranked coins (news trades don't use these)
             regular = sum(1 for v in state.values() if not v.get("news"))
             slots = maxc - regular
@@ -211,7 +214,11 @@ def run_auto(capital, max_coins=None):
                         break
                     if pick["symbol"] in state or pick["signal"] == 0:
                         continue
-                    step(t, pick["symbol"], trade_usdt, r, state, pick["timeframe"])
+                    try:
+                        step(t, pick["symbol"], trade_usdt, r, state, pick["timeframe"])
+                    except Exception as e:
+                        log(f"open {pick['symbol']} skipped: {e}")
+                        continue
                     if pick["symbol"] in state:
                         slots -= 1
             # 3) NEWS trades — separate extra slot, even when the 10 regular slots are full

@@ -70,7 +70,16 @@ class BinanceTrader:
 
     # ---------- helpers for the auto-bot ----------
     def futures_price(self, symbol):
-        return float(self.fut.futures_symbol_ticker(symbol=symbol.upper())["price"])
+        sym = symbol.upper()
+        t = self.fut.futures_symbol_ticker(symbol=sym)
+        if isinstance(t, list):                                  # some responses come as a list
+            t = next((x for x in t if x.get("symbol") == sym), t[0] if t else {})
+        if isinstance(t, dict) and "price" in t:
+            return float(t["price"])
+        m = self.fut.futures_mark_price(symbol=sym)              # fallback: mark price
+        if isinstance(m, list):
+            m = m[0] if m else {}
+        return float(m["markPrice"])
 
     def _price_precision(self, symbol):
         for s in self.fut.futures_exchange_info()["symbols"]:
