@@ -60,13 +60,25 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
         save_state(state)
         pos = None
 
-    if pos:  # ---- manage the open trade ----
+    if pos:  # ---- manage the open trade (TRAILING stop) ----
         side = pos["side"]
         fn = STRATEGIES[pos["strategy"]][0]
-        flipped = latest_signal(fn, df) != side and latest_signal(fn, df) != 0
-        hit_tp = price >= pos["tp"] if side > 0 else price <= pos["tp"]
-        hit_sl = price <= pos["sl"] if side > 0 else price >= pos["sl"]
-        reason = "take-profit" if hit_tp else ("stop-loss" if hit_sl else ("signal-flip" if flipped else None))
+        cur = latest_signal(fn, df)
+        flipped = cur != side and cur != 0
+        peak = pos.get("peak", pos["entry"])
+        trail = pos.get("trail_pct", 2.0)
+        if side > 0:                                   # long: peak = highest price seen
+            peak = max(peak, price)
+            stop = max(pos["sl"], peak * (1 - trail / 100))   # stop only ratchets UP
+            hit = price <= stop
+        else:                                          # short: peak = lowest price seen
+            peak = min(peak, price)
+            stop = min(pos["sl"], peak * (1 + trail / 100))
+            hit = price >= stop
+        if peak != pos.get("peak"):
+            pos["peak"] = peak
+            save_state(state)
+        reason = "trailing-stop" if hit else ("signal-flip" if flipped else None)
         if reason:
             t.close_futures(symbol)
             t.cancel_open_orders(symbol)
@@ -75,7 +87,9 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
             log(f"CLOSE {symbol} @ {price:.4f}  ({reason})")
         else:
             tag = "LONG" if side > 0 else "SHORT"
-            log(f"HOLD {symbol} {tag} @ {price:.4f} | TP {pos['tp']:.4f} SL {pos['sl']:.4f} | via {pos['strategy']}")
+            pl = (price / pos["entry"] - 1) * 100 * side
+            log(f"HOLD {symbol} {tag} @ {price:.4f} | trail-stop {stop:.4f} | peak {peak:.4f} "
+                f"| P/L {pl:+.1f}% | {pos['strategy']}")
 
     else:  # ---- flat: look for a new trade ----
         best = pick_best_strategy(df, min_trades)
@@ -94,15 +108,16 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
             else:
                 leverage = auto_leverage(df, parr, r)  # auto, capped by max_leverage
                 guards.check_order(symbol, usdt, leverage)
-                tp, sl, tpp, slp = auto_tp_sl(df, sig, price, r)
+                _, sl, _, slp = auto_tp_sl(df, sig, price, r)
                 t.futures_market_order(symbol, "BUY" if sig > 0 else "SELL", usdt, leverage)
-                stops = t.place_stops(symbol, sig, tp, sl)
-                state[symbol] = {"side": sig, "entry": price, "tp": tp, "sl": sl,
-                                 "strategy": name, "timeframe": timeframe, "leverage": leverage}
+                stops = t.place_stops(symbol, sig, None, sl)   # hard SL only; trailing runs in the loop
+                state[symbol] = {"side": sig, "entry": price, "sl": sl, "peak": price,
+                                 "trail_pct": slp, "strategy": name, "timeframe": timeframe,
+                                 "leverage": leverage}
                 save_state(state)
                 log(f"OPEN {symbol} {'LONG' if sig > 0 else 'SHORT'} {usdt}USDT {leverage}x(auto) "
                     f"via {name} (+{ret:.0f}%, {ntr} trades, {conf} agree) | entry {price:.4f} "
-                    f"TP {tp:.4f}(+{tpp}%) SL {sl:.4f}(-{slp}%) | stops: {stops}")
+                    f"SL {sl:.4f}(-{slp}%) | trailing {slp}% | stops: {stops}")
 
 
 def run_auto(capital, max_coins=None):

@@ -79,14 +79,18 @@ class BinanceTrader:
         return 2
 
     def place_stops(self, symbol, position_side, tp_price, sl_price):
-        """Put a REAL take-profit + stop-loss on the exchange (fires even if the bot is off).
+        """Put a REAL stop-loss (+ optional take-profit) on the exchange (fires even if the
+        bot is off). Pass tp_price=None to place ONLY the stop-loss (trailing-stop mode).
         position_side: +1 long / -1 short."""
         if self.dry_run:
             return {"dry_run": True}
         close_side = "SELL" if position_side > 0 else "BUY"
         prec = self._price_precision(symbol)
+        orders = [("STOP_MARKET", sl_price)]
+        if tp_price is not None:
+            orders.append(("TAKE_PROFIT_MARKET", tp_price))
         out = {}
-        for kind, price in [("TAKE_PROFIT_MARKET", tp_price), ("STOP_MARKET", sl_price)]:
+        for kind, price in orders:
             try:
                 self.fut.futures_create_order(symbol=symbol.upper(), side=close_side, type=kind,
                                               stopPrice=round(price, prec), closePosition=True)
