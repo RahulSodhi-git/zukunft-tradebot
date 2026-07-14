@@ -7,6 +7,7 @@
   "min_trades_for_strategy": 20,
   "min_confirmations": 3,
   "scan_coin_limit": 120,
+  "max_losses_per_coin": 2,
   "default_leverage": 2,
   "check_interval_seconds": 120,
 

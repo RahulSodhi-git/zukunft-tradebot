@@ -24,6 +24,7 @@ from trader import guards
 STATE_FILE = "bot_state.json"
 TIMEFRAME = "1h"
 HISTORY = 500
+LOSS_STREAK = {}   # coin -> consecutive losing trades (for the "stop after N losses" rule)
 
 
 def rules():
@@ -53,6 +54,8 @@ def _record_close(pos, symbol, exit_price, reason):
         from history import record
         entry, side, lev = pos["entry"], pos["side"], pos.get("leverage", 1)
         move = (exit_price / entry - 1) * 100 * side
+        pnl = round(move * lev, 2)
+        LOSS_STREAK[symbol] = (LOSS_STREAK.get(symbol, 0) + 1) if pnl < 0 else 0   # win resets
         record({
             "open_time": pos.get("open_time", ""),
             "close_time": time.strftime("%Y-%m-%d %H:%M"),
@@ -63,7 +66,7 @@ def _record_close(pos, symbol, exit_price, reason):
             "leverage": lev, "confirmations": pos.get("confirmations", ""),
             "expected_return_%": pos.get("expected_return", ""),
             "entry": round(entry, 6), "exit": round(exit_price, 6),
-            "price_move_%": round(move, 2), "pnl_%": round(move * lev, 2),
+            "price_move_%": round(move, 2), "pnl_%": pnl,
             "exit_reason": reason,
         })
     except Exception as e:
@@ -124,6 +127,9 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 f"| P/L {pl:+.1f}% | {pos['strategy']}")
 
     else:  # ---- flat: look for a new trade ----
+        if LOSS_STREAK.get(symbol, 0) >= r.get("max_losses_per_coin", 2):
+            log(f"{symbol}: on cooldown - {LOSS_STREAK[symbol]} losses in a row, not trading it again")
+            return
         best = pick_best_strategy(df, min_trades)
         if not best:
             log(f"{symbol}: no reliable+profitable strategy right now -> staying flat")
@@ -199,6 +205,8 @@ def _do_news_trades(t, r, state, usdt, seen):
         seen.add(ns["id"])
         if ns["symbol"] in state:            # already trading this coin
             continue
+        if LOSS_STREAK.get(ns["symbol"], 0) >= r.get("max_losses_per_coin", 2):
+            continue                         # coin on cooldown after repeated losses
         if _open_news_trade(t, ns["symbol"], ns["direction"], usdt, r, state, ns["headline"]):
             free -= 1
 
