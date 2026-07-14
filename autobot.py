@@ -33,7 +33,7 @@ def _fetch(task):
 
 
 def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005,
-                  max_leverage=5, coin_limit=120):
+                  max_leverage=5, coin_limit=120, max_return=300):
     """Scan ALL liquid coins (dynamic, ranked by volume) → ranked best coins to trade.
     coin_limit caps how many of the most-liquid coins to scan (0 = every liquid coin).
     Each pick includes 'confirmations' = how many strategies agree on the direction."""
@@ -63,7 +63,7 @@ def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005,
                 pos = np.asarray(fn(df), float)
                 sigs[name] = int(pos[-1])
                 r = run(df, pos, fee=fee)
-                if r["trades"] >= min_trades and r["return_pct"] > 0:
+                if r["trades"] >= min_trades and 0 < r["return_pct"] <= max_return:   # skip overfit
                     sc = _score(r["return_pct"], r["trades"], r["win_rate"])
                     if tf_best is None or sc > tf_best["score"]:
                         tf_best = {"symbol": c, "timeframe": tf, "strategy": name,

@@ -25,6 +25,21 @@ STATE_FILE = "bot_state.json"
 TIMEFRAME = "1h"
 HISTORY = 500
 LOSS_STREAK = {}   # coin -> consecutive losing trades (for the "stop after N losses" rule)
+LAST_CLOSE = {}    # coin -> (epoch_closed, timeframe) for the re-entry cooldown
+
+_TF_MIN = {"1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "2h": 120,
+           "4h": 240, "6h": 360, "8h": 480, "12h": 720, "1d": 1440, "3d": 4320, "1w": 10080}
+
+
+def _on_cooldown(symbol, r):
+    """True if the coin was closed too recently (cooldown scaled to its timeframe)."""
+    info = LAST_CLOSE.get(symbol)
+    if not info:
+        return False
+    closed_at, tf = info
+    cooldown_min = max(r.get("reentry_cooldown_min", 30),
+                       _TF_MIN.get(tf, 240) * r.get("reentry_cooldown_factor", 1.0))
+    return (time.time() - closed_at) < cooldown_min * 60
 
 
 def rules():
@@ -56,6 +71,7 @@ def _record_close(pos, symbol, exit_price, reason):
         move = (exit_price / entry - 1) * 100 * side
         pnl = round(move * lev, 2)
         LOSS_STREAK[symbol] = (LOSS_STREAK.get(symbol, 0) + 1) if pnl < 0 else 0   # win resets
+        LAST_CLOSE[symbol] = (time.time(), pos.get("timeframe", "4h"))             # start re-entry cooldown
         record({
             "open_time": pos.get("open_time", ""),
             "close_time": time.strftime("%Y-%m-%d %H:%M"),
@@ -128,9 +144,12 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
 
     else:  # ---- flat: look for a new trade ----
         if LOSS_STREAK.get(symbol, 0) >= r.get("max_losses_per_coin", 2):
-            log(f"{symbol}: on cooldown - {LOSS_STREAK[symbol]} losses in a row, not trading it again")
+            log(f"{symbol}: blocked - {LOSS_STREAK[symbol]} losses in a row, not trading it again")
             return
-        best = pick_best_strategy(df, min_trades)
+        if _on_cooldown(symbol, r):
+            log(f"{symbol}: re-entry cooldown active (recently closed) -> skip")
+            return
+        best = pick_best_strategy(df, min_trades, r.get("max_backtest_return_pct", 300))
         if not best:
             log(f"{symbol}: no reliable+profitable strategy right now -> staying flat")
         else:
@@ -206,7 +225,9 @@ def _do_news_trades(t, r, state, usdt, seen):
         if ns["symbol"] in state:            # already trading this coin
             continue
         if LOSS_STREAK.get(ns["symbol"], 0) >= r.get("max_losses_per_coin", 2):
-            continue                         # coin on cooldown after repeated losses
+            continue                         # blocked after repeated losses
+        if _on_cooldown(ns["symbol"], r):
+            continue                         # re-entry cooldown active
         if _open_news_trade(t, ns["symbol"], ns["direction"], usdt, r, state, ns["headline"]):
             free -= 1
 
@@ -244,7 +265,8 @@ def run_auto(capital, max_coins=None):
             if slots > 0:
                 log(f"Scanning for the best setups… ({slots} regular slot(s) free)")
                 for pick in scan_and_rank(coins, min_trades=r.get("min_trades_for_strategy", 20),
-                                          coin_limit=r.get("scan_coin_limit", 120)):
+                                          coin_limit=r.get("scan_coin_limit", 120),
+                                          max_return=r.get("max_backtest_return_pct", 300)):
                     if slots <= 0:
                         break
                     if pick["symbol"] in state or pick["signal"] == 0:

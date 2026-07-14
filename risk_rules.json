@@ -8,6 +8,9 @@
   "min_confirmations": 3,
   "scan_coin_limit": 120,
   "max_losses_per_coin": 2,
+  "max_backtest_return_pct": 300,
+  "reentry_cooldown_factor": 1.0,
+  "reentry_cooldown_min": 30,
   "default_leverage": 2,
   "check_interval_seconds": 120,
 

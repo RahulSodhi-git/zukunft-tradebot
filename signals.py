@@ -7,8 +7,9 @@ from backtest import run
 from indicators import atr
 
 
-def pick_best_strategy(df, min_trades=20):
+def pick_best_strategy(df, min_trades=20, max_return=100000):
     """Best reliable + profitable strategy, PLUS how many strategies confirm its signal.
+    Skips 'miracle' overfit backtests (return above max_return).
     Returns a dict {name, fn, ret, trades, win, signal, confirmations} or None."""
     best = None
     sigs = {}
@@ -18,7 +19,7 @@ def pick_best_strategy(df, min_trades=20):
         pos = np.asarray(fn(df), float)
         sigs[name] = int(pos[-1])                     # each strategy's latest vote
         r = run(df, pos)
-        if r["trades"] >= min_trades and r["return_pct"] > 0:
+        if r["trades"] >= min_trades and 0 < r["return_pct"] <= max_return:
             if best is None or r["return_pct"] > best["ret"]:
                 best = {"name": name, "fn": fn, "ret": r["return_pct"],
                         "trades": r["trades"], "win": r["win_rate"], "signal": int(pos[-1])}

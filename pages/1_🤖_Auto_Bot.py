@@ -1,5 +1,6 @@
 """Auto Bot page — suggests the best coins (net of fees) and runs the multi-coin
 auto-trading bot. Runs LOCALLY (needs keys). Testnet by default."""
+import json
 import os
 import signal
 import subprocess
@@ -77,8 +78,15 @@ if st.button("🔍 Scan & suggest best coins to trade", type="primary"):
         st.session_state["ranked"] = scan()
 
 ranked = st.session_state.get("ranked")
+if ranked:                                   # drop coins already being traded from the recommendations
+    try:
+        active = set(json.load(open(ROOT / "bot_state.json")))
+    except Exception:
+        active = set()
+    ranked = [x for x in ranked if x["symbol"] not in active]
+
 if ranked:
-    st.subheader("🏆 Best coins to trade right now (ranked)")
+    st.subheader("🏆 Best coins to trade right now (ranked, excluding active trades)")
     d = pd.DataFrame(ranked)
     show = d.assign(Signal=d["signal"].map(DIR)).rename(columns={
         "symbol": "Coin", "timeframe": "TF", "strategy": "Strategy", "leverage": "Lev",
