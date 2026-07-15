@@ -26,6 +26,15 @@ TIMEFRAME = "1h"
 HISTORY = 500
 LOSS_STREAK = {}   # coin -> consecutive losing trades (for the "stop after N losses" rule)
 LAST_CLOSE = {}    # coin -> (epoch_closed, timeframe) for the re-entry cooldown
+RECENT_OPENS = []  # timestamps of recent opens (spreads new trades out over time)
+
+
+def _can_open_now(r):
+    """Limit NEW trades per time window so the bot doesn't fire them all at once."""
+    window = r.get("open_batch_window_min", 30) * 60
+    now = time.time()
+    RECENT_OPENS[:] = [ts for ts in RECENT_OPENS if now - ts < window]   # keep only recent
+    return len(RECENT_OPENS) < r.get("max_trades_per_batch", 3)
 
 _TF_MIN = {"1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "2h": 120,
            "4h": 240, "6h": 360, "8h": 480, "12h": 720, "1d": 1440, "3d": 4320, "1w": 10080}
@@ -286,6 +295,10 @@ def run_auto(capital, max_coins=None):
                                           spike_exclude=r.get("volume_spike_exclude")):
                     if slots <= 0:
                         break
+                    if not _can_open_now(r):              # spread entries out over time
+                        log(f"batch limit: {r.get('max_trades_per_batch', 3)} trades opened in the last "
+                            f"{r.get('open_batch_window_min', 30)} min -> waiting for better entries")
+                        break
                     if pick["symbol"] in state or pick["signal"] == 0:
                         continue
                     try:
@@ -295,6 +308,7 @@ def run_auto(capital, max_coins=None):
                         continue
                     if pick["symbol"] in state:
                         slots -= 1
+                        RECENT_OPENS.append(time.time())
             # 3) NEWS trades — separate extra slot, even when the 10 regular slots are full
             if r.get("news_enabled", True):
                 _do_news_trades(t, r, state, trade_usdt, seen_news)
