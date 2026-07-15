@@ -109,6 +109,11 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
 
     if pos:  # ---- manage the open trade (TRAILING stop) ----
         side = pos["side"]
+        if not pos.get("stop_placed", True):          # earlier stop-order failed -> keep retrying
+            if "placed" in str(t.place_stops(symbol, side, None, pos["sl"])):
+                pos["stop_placed"] = True
+                save_state(state)
+                log(f"{symbol}: re-placed the missing stop-loss on the exchange")
         strat = pos.get("strategy")
         if strat and strat in STRATEGIES:
             cur = latest_signal(STRATEGIES[strat][0], df)
@@ -178,7 +183,8 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 state[symbol] = {"side": sig, "entry": price, "sl": sl, "peak": price,
                                  "trail_pct": slp, "strategy": name, "timeframe": timeframe,
                                  "leverage": leverage, "open_time": time.strftime("%Y-%m-%d %H:%M"),
-                                 "expected_return": round(ret, 1), "confirmations": conf}
+                                 "expected_return": round(ret, 1), "confirmations": conf,
+                                 "stop_placed": "placed" in str(stops)}
                 save_state(state)
                 log(f"OPEN {symbol} {'LONG' if sig > 0 else 'SHORT'} {usdt}USDT {leverage}x(auto) "
                     f"via {name} (+{ret:.0f}%, {ntr} trades, {conf} agree) | entry {price:.4f} "
@@ -194,11 +200,12 @@ def _open_news_trade(t, symbol, direction, usdt, r, state, headline):
         sl_pct = r.get("news_stop_loss_pct", 3.0)
         sl = price * (1 - sl_pct / 100) if direction > 0 else price * (1 + sl_pct / 100)
         t.futures_market_order(symbol, "BUY" if direction > 0 else "SELL", usdt, leverage)
-        t.place_stops(symbol, direction, None, sl)
+        stops = t.place_stops(symbol, direction, None, sl)
         state[symbol] = {"side": direction, "entry": price, "sl": sl, "peak": price,
                          "trail_pct": sl_pct, "news": True, "headline": headline,
                          "leverage": leverage, "timeframe": "4h",
-                         "open_time": time.strftime("%Y-%m-%d %H:%M")}
+                         "open_time": time.strftime("%Y-%m-%d %H:%M"),
+                         "stop_placed": "placed" in str(stops)}
         save_state(state)
         log(f"NEWS TRADE {symbol} {'LONG' if direction > 0 else 'SHORT'} {usdt}USDT {leverage}x | {headline}")
         return True
