@@ -280,7 +280,10 @@ def run_auto(capital, max_coins=None):
                 log(f"Scanning for the best setups… ({slots} regular slot(s) free)")
                 for pick in scan_and_rank(coins, min_trades=r.get("min_trades_for_strategy", 20),
                                           coin_limit=r.get("scan_coin_limit", 120),
-                                          max_return=r.get("max_backtest_return_pct", 300)):
+                                          max_return=r.get("max_backtest_return_pct", 300),
+                                          spike_ratio=r.get("volume_spike_ratio", 3.0),
+                                          spike_boost=r.get("volume_spike_boost", 1.5),
+                                          spike_exclude=r.get("volume_spike_exclude")):
                     if slots <= 0:
                         break
                     if pick["symbol"] in state or pick["signal"] == 0:

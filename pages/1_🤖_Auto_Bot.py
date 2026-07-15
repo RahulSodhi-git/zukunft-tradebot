@@ -93,7 +93,9 @@ if ranked:
         "confirmations": "Agree", "net": "Net %", "fees": "Fees %", "trades": "Trades",
         "win": "Win %", "dd": "Max DD %", "score": "Score"})
     show["Lev"] = show["Lev"].astype(str) + "x"
-    show = show[["Coin", "TF", "Strategy", "Signal", "Agree", "Lev", "Net %", "Fees %",
+    show["Vol"] = [("🔥 " if f else "") + f"{v}x" for f, v in zip(d.get("volume_flag", False),
+                                                                  d.get("vol_spike", 0))]
+    show = show[["Coin", "TF", "Strategy", "Signal", "Agree", "Vol", "Lev", "Net %", "Fees %",
                  "Trades", "Win %", "Max DD %", "Score"]]
 
     top = show.iloc[0]

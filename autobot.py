@@ -18,6 +18,9 @@ UNIVERSE = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT",
 TIMEFRAMES = ("4h", "1d")   # swing timeframes — fewer fetches, less noise
 CANDLES = 400
 
+# Coins that are ALWAYS high-volume — a "spike" on these means nothing, so never flag them.
+SPIKE_EXCLUDE = {"BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT"}
+
 
 def _score(net, trades, win):
     """Reward net profit + reliability (more trades) + win rate."""
@@ -33,7 +36,8 @@ def _fetch(task):
 
 
 def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005,
-                  max_leverage=5, coin_limit=120, max_return=300):
+                  max_leverage=5, coin_limit=120, max_return=300,
+                  spike_ratio=3.0, spike_boost=1.5, spike_exclude=None):
     """Scan ALL liquid coins (dynamic, ranked by volume) → ranked best coins to trade.
     coin_limit caps how many of the most-liquid coins to scan (0 = every liquid coin).
     Each pick includes 'confirmations' = how many strategies agree on the direction."""
@@ -41,6 +45,7 @@ def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005,
         from data import tradeable_universe
         coins = tradeable_universe(limit=coin_limit) or list(UNIVERSE)   # dynamic, no fixed list
     coins = list(coins)
+    spike_exclude = set(spike_exclude) if spike_exclude is not None else SPIKE_EXCLUDE
 
     tasks = [(c, tf) for c in coins for tf in timeframes]
     data = {}
@@ -80,6 +85,13 @@ def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005,
             fnb = STRATEGIES[best["strategy"]][0]
             best["leverage"] = auto_leverage(dfb, np.asarray(fnb(dfb), float),
                                              {"max_leverage": max_leverage})
+            # volume spike: latest candle volume vs the recent average (free — df already loaded)
+            vols = dfb["volume"].values
+            base = vols[-21:-1].mean() if len(vols) > 21 else (vols[:-1].mean() if len(vols) > 1 else 0)
+            best["vol_spike"] = round(vols[-1] / base, 1) if base > 0 else 0
+            best["volume_flag"] = bool(best["vol_spike"] >= spike_ratio and c not in spike_exclude)
+            if best["volume_flag"]:
+                best["score"] = round(best["score"] * spike_boost, 1)   # prioritise spiking coins
             results.append(best)
     results.sort(key=lambda x: x["score"], reverse=True)
     return results

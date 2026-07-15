@@ -11,6 +11,9 @@
   "max_backtest_return_pct": 300,
   "reentry_cooldown_factor": 1.0,
   "reentry_cooldown_min": 30,
+  "volume_spike_ratio": 3.0,
+  "volume_spike_boost": 1.5,
+  "volume_spike_exclude": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT"],
   "default_leverage": 2,
   "check_interval_seconds": 120,
 
