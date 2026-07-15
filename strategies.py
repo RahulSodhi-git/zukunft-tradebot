@@ -52,6 +52,20 @@ def momentum_roc(df, period=14):
     return np.where(roc > 0, 1, np.where(roc < 0, -1, 0))
 
 
+def multilayer_momentum(df):
+    """Multi-Layer Momentum (GainzAlgo-style): only trades when FOUR layers all agree —
+    trend (EMA 20/50) + momentum (MACD + RSI) + regime (ADX>20) + structure (vs 20-mean).
+    High-conviction, heavily filtered — few but cleaner signals."""
+    ma_fast, ma_slow = ema(df["close"], 20), ema(df["close"], 50)
+    line, sig_line = macd(df["close"])
+    r = rsi(df["close"])
+    ax = adx(df)
+    mean20 = df["close"].rolling(20).mean()
+    up = (ma_fast > ma_slow) & (line > sig_line) & (r > 50) & (ax > 20) & (df["close"] > mean20)
+    dn = (ma_fast < ma_slow) & (line < sig_line) & (r < 50) & (ax > 20) & (df["close"] < mean20)
+    return _hold(np.where(up, 1, np.where(dn, -1, np.nan)), df.index)
+
+
 def buy_hold(df):
     return np.ones(len(df))
 
@@ -202,4 +216,5 @@ STRATEGIES = {
     "ATR Volatility Breakout": (atr_breakout, "Advanced"),
     "Dual Momentum (10/40)": (dual_momentum, "Advanced"),
     "Z-Score Mean-Reversion": (zscore_meanrev, "Advanced"),
+    "Multi-Layer Momentum": (multilayer_momentum, "Advanced"),
 }

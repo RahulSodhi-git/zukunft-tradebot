@@ -10,7 +10,7 @@ from backtest import run
 st.set_page_config(page_title="Crypto Strategy Analyzer", page_icon="📊", layout="wide")
 
 st.title("📊 Crypto Strategy Analyzer")
-st.caption("Backtest 29 long/short + leverage strategies on real Binance data — returns are NET (after ~0.05%/side Binance fees). "
+st.caption("Backtest 30 long/short + leverage strategies on real Binance data — returns are NET (after ~0.05%/side Binance fees). "
            "See the 🤖 Auto Bot page to trade automatically.")
 
 
