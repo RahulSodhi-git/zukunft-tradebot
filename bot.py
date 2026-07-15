@@ -115,16 +115,23 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
             flipped = cur != side and cur != 0
         else:
             flipped = False               # news trade: no strategy -> exit only on trailing stop
-        peak = pos.get("peak", pos["entry"])
-        trail = pos.get("trail_pct", 2.0)
-        if side > 0:                                   # long: peak = highest price seen
-            peak = max(peak, price)
-            stop = max(pos["sl"], peak * (1 - trail / 100))   # stop only ratchets UP
-            hit = price <= stop
-        else:                                          # short: peak = lowest price seen
-            peak = min(peak, price)
-            stop = min(pos["sl"], peak * (1 + trail / 100))
-            hit = price >= stop
+        entry = pos["entry"]
+        peak = pos.get("peak", entry)
+        peak = max(peak, price) if side > 0 else min(peak, price)
+        peak_profit = (peak / entry - 1) * 100 * side          # best profit reached so far
+        act = r.get("trail_activation_pct", 2.0)
+
+        stop = pos["sl"]                                       # below activation: hard SL only (room to grow)
+        armed = peak_profit >= act
+        if armed:                                             # trailing kicks in only after +act% profit
+            trail = (r.get("trail_pct_tight", 1.2) if peak_profit >= r.get("trail_tighten_at_pct", 5.0)
+                     else r.get("trail_pct_normal", 2.0))     # tighten once deep in profit
+            if side > 0:
+                stop = max(pos["sl"], peak * (1 - trail / 100))
+            else:
+                stop = min(pos["sl"], peak * (1 + trail / 100))
+        hit = price <= stop if side > 0 else price >= stop
+
         if peak != pos.get("peak"):
             pos["peak"] = peak
             save_state(state)
@@ -138,9 +145,9 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
             log(f"CLOSE {symbol} @ {price:.4f}  ({reason})")
         else:
             tag = "LONG" if side > 0 else "SHORT"
-            pl = (price / pos["entry"] - 1) * 100 * side
-            log(f"HOLD {symbol} {tag} @ {price:.4f} | trail-stop {stop:.4f} | peak {peak:.4f} "
-                f"| P/L {pl:+.1f}% | {pos['strategy']}")
+            pl = (price / entry - 1) * 100 * side
+            log(f"HOLD {symbol} {tag} @ {price:.4f} | {'trailing' if armed else 'SL-only'} stop {stop:.4f} "
+                f"| peak {peak:.4f} | P/L {pl:+.1f}% | {pos.get('strategy', 'news')}")
 
     else:  # ---- flat: look for a new trade ----
         if LOSS_STREAK.get(symbol, 0) >= r.get("max_losses_per_coin", 2):

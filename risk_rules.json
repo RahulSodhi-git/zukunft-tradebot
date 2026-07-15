@@ -24,6 +24,11 @@
   "news_max_age_min": 30,
   "news_min_sentiment": 1,
 
+  "trail_activation_pct": 2.0,
+  "trail_pct_normal": 2.0,
+  "trail_tighten_at_pct": 5.0,
+  "trail_pct_tight": 1.2,
+
   "failsafe_max_stop_loss_pct": 3.0,
   "failsafe_max_take_profit_pct": 10.0
 }
