@@ -15,7 +15,9 @@ UNIVERSE = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT",
             "ADAUSDT", "AVAXUSDT", "LINKUSDT", "LTCUSDT", "DOTUSDT", "TRXUSDT",
             "ATOMUSDT", "NEARUSDT", "APTUSDT", "ARBUSDT", "OPUSDT", "SUIUSDT",
             "INJUSDT", "TIAUSDT"]
-TIMEFRAMES = ("4h", "1d")   # swing timeframes — fewer fetches, less noise
+TRADE_TF = "4h"             # we TRADE on 4h (1d dropped — it was a net loser in live results)
+TREND_TF = "1d"             # we use 1d ONLY as the higher-timeframe trend filter
+TIMEFRAMES = (TRADE_TF, TREND_TF)
 CANDLES = 400
 
 # Coins that are ALWAYS high-volume — a "spike" on these means nothing, so never flag them.
@@ -54,45 +56,46 @@ def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005,
             if df is not None and len(df) > 50:
                 data[(sym, tf)] = df
 
+    from signals import higher_tf_trend
     results = []
     for c in coins:
-        best = None
-        for tf in timeframes:
-            df = data.get((c, tf))
-            if df is None:
+        dft = data.get((c, TRADE_TF))          # 4h = where we trade
+        dfh = data.get((c, TREND_TF))          # 1d = the trend filter
+        if dft is None or dfh is None:
+            continue
+        trend = higher_tf_trend(dfh)           # +1 up / -1 down (daily)
+
+        sigs, best = {}, None
+        for name, (fn, level) in STRATEGIES.items():
+            if name == "Buy & Hold":
                 continue
-            sigs, tf_best = {}, None
-            for name, (fn, level) in STRATEGIES.items():
-                if name == "Buy & Hold":
-                    continue
-                pos = np.asarray(fn(df), float)
-                sigs[name] = int(pos[-1])
-                r = run(df, pos, fee=fee)
-                if r["trades"] >= min_trades and 0 < r["return_pct"] <= max_return:   # skip overfit
-                    sc = _score(r["return_pct"], r["trades"], r["win_rate"])
-                    if tf_best is None or sc > tf_best["score"]:
-                        tf_best = {"symbol": c, "timeframe": tf, "strategy": name,
-                                   "signal": int(pos[-1]), "net": round(r["return_pct"], 1),
-                                   "gross": round(r["gross_return_pct"], 1), "fees": r["fees_pct"],
-                                   "trades": r["trades"], "win": round(r["win_rate"]),
-                                   "dd": round(r["max_dd"], 1), "score": round(sc, 1)}
-            if tf_best:
-                tf_best["confirmations"] = sum(1 for v in sigs.values() if v == tf_best["signal"])
-                if best is None or tf_best["score"] > best["score"]:
-                    best = tf_best
-        if best:
-            dfb = data[(best["symbol"], best["timeframe"])]
-            fnb = STRATEGIES[best["strategy"]][0]
-            best["leverage"] = auto_leverage(dfb, np.asarray(fnb(dfb), float),
-                                             {"max_leverage": max_leverage})
-            # volume spike: latest candle volume vs the recent average (free — df already loaded)
-            vols = dfb["volume"].values
-            base = vols[-21:-1].mean() if len(vols) > 21 else (vols[:-1].mean() if len(vols) > 1 else 0)
-            best["vol_spike"] = round(vols[-1] / base, 1) if base > 0 else 0
-            best["volume_flag"] = bool(best["vol_spike"] >= spike_ratio and c not in spike_exclude)
-            if best["volume_flag"]:
-                best["score"] = round(best["score"] * spike_boost, 1)   # prioritise spiking coins
-            results.append(best)
+            pos = np.asarray(fn(dft), float)
+            sigs[name] = int(pos[-1])
+            r = run(dft, pos, fee=fee)
+            if r["trades"] >= min_trades and 0 < r["return_pct"] <= max_return:   # skip overfit
+                sc = _score(r["return_pct"], r["trades"], r["win_rate"])
+                if best is None or sc > best["score"]:
+                    best = {"symbol": c, "timeframe": TRADE_TF, "strategy": name,
+                            "signal": int(pos[-1]), "net": round(r["return_pct"], 1),
+                            "gross": round(r["gross_return_pct"], 1), "fees": r["fees_pct"],
+                            "trades": r["trades"], "win": round(r["win_rate"]),
+                            "dd": round(r["max_dd"], 1), "score": round(sc, 1)}
+        if best is None:
+            continue
+        # TREND FILTER: skip any trade that fights the daily trend
+        if best["signal"] != 0 and best["signal"] != trend:
+            continue
+        best["confirmations"] = sum(1 for v in sigs.values() if v == best["signal"])
+        best["trend"] = "UP" if trend > 0 else "DOWN"
+        best["leverage"] = auto_leverage(dft, np.asarray(STRATEGIES[best["strategy"]][0](dft), float),
+                                         {"max_leverage": max_leverage})
+        vols = dft["volume"].values             # volume spike (free — df already loaded)
+        base = vols[-21:-1].mean() if len(vols) > 21 else (vols[:-1].mean() if len(vols) > 1 else 0)
+        best["vol_spike"] = round(vols[-1] / base, 1) if base > 0 else 0
+        best["volume_flag"] = bool(best["vol_spike"] >= spike_ratio and c not in spike_exclude)
+        if best["volume_flag"]:
+            best["score"] = round(best["score"] * spike_boost, 1)
+        results.append(best)
     results.sort(key=lambda x: x["score"], reverse=True)
     return results
 

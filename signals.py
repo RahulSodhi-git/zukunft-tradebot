@@ -4,7 +4,13 @@ import numpy as np
 
 from strategies import STRATEGIES
 from backtest import run
-from indicators import atr
+from indicators import atr, ema
+
+
+def higher_tf_trend(df):
+    """+1 if the higher-timeframe trend is UP (EMA20 > EMA50), else -1.
+    Used to only trade WITH the bigger trend (avoids counter-trend whipsaw)."""
+    return 1 if ema(df["close"], 20).iloc[-1] > ema(df["close"], 50).iloc[-1] else -1
 
 
 def pick_best_strategy(df, min_trades=20, max_return=100000):

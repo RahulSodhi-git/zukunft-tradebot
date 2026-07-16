@@ -17,7 +17,10 @@ import numpy as np
 
 from data import get_ohlcv
 from strategies import STRATEGIES
-from signals import pick_best_strategy, latest_signal, auto_tp_sl, auto_leverage
+from signals import pick_best_strategy, latest_signal, auto_tp_sl, auto_leverage, higher_tf_trend
+
+_HIGHER_TF = {"1m": "15m", "3m": "1h", "5m": "1h", "15m": "4h", "30m": "4h", "1h": "4h",
+              "2h": "1d", "4h": "1d", "6h": "1d", "8h": "1d", "12h": "1d", "1d": "1w", "3d": "1w", "1w": "1M"}
 from trader.client import BinanceTrader
 from trader import guards
 
@@ -184,6 +187,15 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 log(f"{symbol}: {name} says {'LONG' if sig > 0 else 'SHORT'} but only {conf} "
                     f"strategies agree (need {need}) -> skip")
             else:
+                htf = _HIGHER_TF.get(timeframe, "1d")     # trend filter: trade only WITH the bigger trend
+                try:
+                    trend = higher_tf_trend(get_ohlcv(symbol, htf, 300, closed_only=True))
+                except Exception:
+                    trend = sig                            # can't fetch -> don't block
+                if sig != trend:
+                    log(f"{symbol}: {name} {'LONG' if sig > 0 else 'SHORT'} but {htf} trend is "
+                        f"{'UP' if trend > 0 else 'DOWN'} -> skip (counter-trend)")
+                    return
                 leverage = auto_leverage(df, parr, r)  # auto, capped by max_leverage
                 guards.check_order(symbol, usdt, leverage)
                 _, sl, _, slp = auto_tp_sl(df, sig, price, r)
