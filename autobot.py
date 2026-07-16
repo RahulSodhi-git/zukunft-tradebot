@@ -39,7 +39,7 @@ def _fetch(task):
 
 def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005,
                   max_leverage=5, coin_limit=120, max_return=300,
-                  spike_ratio=3.0, spike_boost=1.5, spike_exclude=None):
+                  spike_low=1.5, spike_high=2.0, spike_boost=1.5, spike_exclude=None):
     """Scan ALL liquid coins (dynamic, ranked by volume) → ranked best coins to trade.
     coin_limit caps how many of the most-liquid coins to scan (0 = every liquid coin).
     Each pick includes 'confirmations' = how many strategies agree on the direction."""
@@ -92,7 +92,8 @@ def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005,
         vols = dft["volume"].values             # volume spike (free — df already loaded)
         base = vols[-21:-1].mean() if len(vols) > 21 else (vols[:-1].mean() if len(vols) > 1 else 0)
         best["vol_spike"] = round(vols[-1] / base, 1) if base > 0 else 0
-        best["volume_flag"] = bool(best["vol_spike"] >= spike_ratio and c not in spike_exclude)
+        # boost only MODERATE volume (1.5x-2x = healthy participation); extreme spikes are noise
+        best["volume_flag"] = bool(spike_low <= best["vol_spike"] <= spike_high and c not in spike_exclude)
         if best["volume_flag"]:
             best["score"] = round(best["score"] * spike_boost, 1)
         results.append(best)
