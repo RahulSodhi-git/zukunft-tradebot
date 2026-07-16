@@ -204,7 +204,6 @@ STRATEGIES = {
     "Keltner Breakout": (keltner_breakout, "Medium"),
     "Donchian + ADX Breakout": (donchian_adx, "Medium"),
     "VWAP Trend": (vwap_strategy, "Medium"),
-    "Heikin-Ashi Trend": (heikin_trend, "Medium"),
     "TRIX (15,9)": (trix_strategy, "Medium"),
     "Awesome Oscillator": (awesome_strategy, "Medium"),
     "Supertrend (10,3)": (supertrend_strategy, "Advanced"),
@@ -214,7 +213,6 @@ STRATEGIES = {
     "Ichimoku (Tenkan/Kijun)": (ichimoku_strategy, "Advanced"),
     "MACD + RSI Combo": (macd_rsi_combo, "Advanced"),
     "ATR Volatility Breakout": (atr_breakout, "Advanced"),
-    "Dual Momentum (10/40)": (dual_momentum, "Advanced"),
     "Z-Score Mean-Reversion": (zscore_meanrev, "Advanced"),
     "Multi-Layer Momentum": (multilayer_momentum, "Advanced"),
 }
