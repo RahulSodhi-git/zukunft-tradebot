@@ -67,6 +67,18 @@ def save_state(s):
     json.dump(s, open(STATE_FILE, "w"), indent=2)
 
 
+def save_recommendations(picks):
+    """Save the latest scan so the dashboard can show live suggestions (no button)."""
+    try:
+        keep = ("symbol", "timeframe", "strategy", "signal", "net", "confirmations",
+                "leverage", "vol_spike", "volume_flag", "win", "trades", "trend")
+        rows = [{k: p.get(k) for k in keep} for p in picks[:12]]
+        json.dump({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "picks": rows},
+                  open("recommendations.json", "w"))
+    except Exception:
+        pass
+
+
 def log(msg):
     line = f"{time.strftime('%H:%M:%S')} {msg}"
     try:
@@ -299,13 +311,15 @@ def run_auto(capital, max_coins=None):
             slots = maxc - regular
             if slots > 0:
                 log(f"Scanning for the best setups… ({slots} regular slot(s) free)")
-                for pick in scan_and_rank(coins, min_trades=r.get("min_trades_for_strategy", 20),
-                                          coin_limit=r.get("scan_coin_limit", 120),
-                                          max_return=r.get("max_backtest_return_pct", 300),
-                                          spike_low=r.get("volume_spike_low", 1.5),
-                                          spike_high=r.get("volume_spike_high", 2.0),
-                                          spike_boost=r.get("volume_spike_boost", 1.5),
-                                          spike_exclude=r.get("volume_spike_exclude")):
+                picks = scan_and_rank(coins, min_trades=r.get("min_trades_for_strategy", 20),
+                                      coin_limit=r.get("scan_coin_limit", 120),
+                                      max_return=r.get("max_backtest_return_pct", 300),
+                                      spike_low=r.get("volume_spike_low", 1.5),
+                                      spike_high=r.get("volume_spike_high", 2.0),
+                                      spike_boost=r.get("volume_spike_boost", 1.5),
+                                      spike_exclude=r.get("volume_spike_exclude"))
+                save_recommendations(picks)          # publish live suggestions for the dashboard
+                for pick in picks:
                     if slots <= 0:
                         break
                     if not _can_open_now(r):              # spread entries out over time
