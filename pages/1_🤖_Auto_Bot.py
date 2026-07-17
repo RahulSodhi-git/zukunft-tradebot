@@ -30,6 +30,13 @@ st.markdown("""<style>
 .fitem{display:flex;gap:.55rem;align-items:baseline;padding:.35rem 0;border-bottom:1px solid #e6e9ef;font-size:14px}
 .fitem:last-child{border-bottom:none}.ft{color:#667085;font-size:12px;min-width:44px}
 .h{font-size:16px;font-weight:500;margin:1.2rem 0 .5rem}
+.hwrap{max-height:460px;overflow:auto;background:#fff;border:1px solid #e6e9ef;border-radius:12px}
+.htbl{width:100%;border-collapse:collapse;font-size:13px}
+.htbl th{position:sticky;top:0;background:#f5f7fa;text-align:left;color:#667085;font-weight:500;
+         font-size:11px;padding:.5rem .6rem;border-bottom:1px solid #e6e9ef;white-space:nowrap}
+.htbl td{padding:.45rem .6rem;border-bottom:1px solid #eef1f6;white-space:nowrap}
+.htbl tr:last-child td{border-bottom:none}
+.rsub{color:#98a2b3;font-size:11px}
 </style>""", unsafe_allow_html=True)
 
 st.title("🤖 Auto Trading Bot")
@@ -247,6 +254,71 @@ def dashboard():
         pcols[0].line_chart(hist["pnl"].cumsum().rename("cumulative P/L %"), height=150)
         pcols[1].metric("Total P/L", f"{hist['pnl'].sum():+.1f}%")
         pcols[2].metric("Best / worst", f"{hist['pnl'].max():+.0f} / {hist['pnl'].min():+.0f}")
+
+    # ---- trade history (simple, real prices) ----
+    if hist is not None and len(hist):
+        st.markdown('<div class="h">📒 Trade history <span class="sub">(newest first · '
+                    'prices are real, target is an estimate)</span></div>', unsafe_allow_html=True)
+        h = hist.copy()
+        for c in ("entry", "exit", "price_move_%", "pnl_%"):
+            if c in h.columns:
+                h[c] = pd.to_numeric(h[c], errors="coerce")
+        h["_ct"] = pd.to_datetime(h["close_time"], errors="coerce")
+        h = h.sort_values("_ct", ascending=False).head(60)
+
+        # each strategy's typical WINNING price move (used to estimate a target price)
+        wins = hist.copy()
+        wins["pm"] = pd.to_numeric(wins["price_move_%"], errors="coerce")
+        wins = wins[wins["pm"] > 0]
+        by_strat = wins.groupby("strategy")["pm"].mean().to_dict() if len(wins) else {}
+        overall_win = wins["pm"].mean() if len(wins) else 5.0
+
+        def fmt_when(v):
+            t = pd.to_datetime(v, errors="coerce")
+            return t.strftime("%b %d, %H:%M") if pd.notna(t) else "—"
+
+        def why_closed(reason, pnl):
+            r = str(reason).lower()
+            if "trail" in r:
+                return "🟢 Trailing stop"
+            if "signal" in r:
+                return "🔄 Signal flipped"
+            if pnl is not None and pnl < 0:
+                return "🛑 Hit stop"
+            return "🛑 Closed"
+
+        rows = ""
+        for _, r in h.iterrows():
+            coin = str(r["coin"]).replace("USDT", "")
+            islong = str(r["side"]).upper().startswith("L")
+            bet = ("🟢 Long", "#178a3a") if islong else ("🔴 Short", "#c0392b")
+            entry, ex = r["entry"], r["exit"]
+            mv = by_strat.get(r["strategy"], overall_win)
+            if pd.isna(mv):
+                mv = overall_win
+            tgt = entry * (1 + (mv if islong else -mv) / 100) if pd.notna(entry) else None
+            pnl = None if pd.isna(r["pnl_%"]) else float(r["pnl_%"])
+            pcol = "#178a3a" if (pnl or 0) >= 0 else "#c0392b"
+            usd = "" if pnl is None else (f"≈ +${pnl:.1f}" if pnl >= 0 else f"≈ −${abs(pnl):.1f}")
+            res = "—" if pnl is None else f"{pnl:+.1f}%"
+            rows += (
+                f'<tr><td class="rsub">{fmt_when(r["open_time"])}</td>'
+                f'<td style="font-weight:500">{coin}</td>'
+                f'<td style="color:{bet[1]}">{bet[0]}</td>'
+                f'<td>{fnum(entry)}</td>'
+                f'<td class="rsub">{fnum(tgt)}</td>'
+                f'<td>{fnum(ex)}</td>'
+                f'<td style="color:{pcol};font-weight:500">{res}'
+                f'<div class="rsub">{usd}</div></td>'
+                f'<td class="rsub">{why_closed(r["exit_reason"], pnl)}</td></tr>')
+        st.markdown(
+            '<div class="hwrap"><table class="htbl"><thead><tr>'
+            '<th>When</th><th>Coin</th><th>Bet</th><th>Went in at</th>'
+            '<th>Target (est.)</th><th>Got out at</th><th>Result</th><th>Why it closed</th>'
+            f'</tr></thead><tbody>{rows}</tbody></table></div>', unsafe_allow_html=True)
+        st.caption('"Target (est.)" = this strategy\'s typical winning move applied to the entry price — '
+                   'a rough guide, not what the bot aims for (it rides winners with a trailing stop). '
+                   '"$" assumes a $100 trade.')
 
     if err:
         st.caption(f"(live account data unavailable — check .env keys: {err})")
