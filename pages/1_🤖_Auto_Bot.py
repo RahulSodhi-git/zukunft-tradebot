@@ -237,8 +237,8 @@ def dashboard():
                       f'<span style="color:{c}">●</span><span>{m[:90]}</span></div>')
             if items.count("fitem") >= 12:
                 break
-    st.markdown(f'<div class="feed">{items or "<div class=\'sub\'>No activity yet.</div>"}</div>',
-                unsafe_allow_html=True)
+    feed_body = items or "<div class='sub'>No activity yet.</div>"
+    st.markdown(f'<div class="feed">{feed_body}</div>', unsafe_allow_html=True)
 
     # ---- performance ----
     if hist is not None and len(hist):
