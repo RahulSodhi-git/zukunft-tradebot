@@ -55,11 +55,12 @@ def auto_leverage(df, positions, rules):
 
 
 def auto_tp_sl(df, side, entry_price, rules):
-    """Take-profit / stop-loss prices sized from ATR volatility, capped by fail-safes.
-    Always returns a real stop-loss. side: +1 long / -1 short."""
+    """Stop-loss price = a FIXED wide price stop (backtested best: 20% at 1x leverage).
+    The trailing stop does the profit-taking; this SL is the rare disaster floor.
+    side: +1 long / -1 short."""
     atr_pct = float(atr(df, 14).iloc[-1]) / entry_price * 100
-    sl_pct = min(1.5 * atr_pct, rules["failsafe_max_stop_loss_pct"])   # fail-safe cap
-    tp_pct = min(3.0 * atr_pct, rules["failsafe_max_take_profit_pct"])  # 2:1 reward:risk
+    sl_pct = rules.get("stop_loss_pct", 20.0)                          # fixed wide price stop
+    tp_pct = min(3.0 * atr_pct, rules["failsafe_max_take_profit_pct"])  # (unused — trailing exits)
     sl_pct, tp_pct = max(sl_pct, 0.3), max(tp_pct, 0.6)                 # never zero
     if side > 0:  # long
         tp, sl = entry_price * (1 + tp_pct / 100), entry_price * (1 - sl_pct / 100)

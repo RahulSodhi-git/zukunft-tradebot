@@ -1,7 +1,8 @@
 {
   "trading_enabled": true,
   "max_usdt_per_trade": 500,
-  "max_leverage": 5,
+  "max_leverage": 1,
+  "stop_loss_pct": 20.0,
   "allowed_symbols": [],
 
   "min_trades_for_strategy": 20,
@@ -15,7 +16,7 @@
   "volume_spike_high": 2.0,
   "volume_spike_boost": 1.5,
   "volume_spike_exclude": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT"],
-  "default_leverage": 2,
+  "default_leverage": 1,
   "check_interval_seconds": 120,
 
   "trade_pct_of_capital": 0.10,
@@ -25,8 +26,8 @@
 
   "news_enabled": true,
   "news_slots": 1,
-  "news_leverage": 2,
-  "news_stop_loss_pct": 3.0,
+  "news_leverage": 1,
+  "news_stop_loss_pct": 20.0,
   "news_max_age_min": 30,
   "news_min_sentiment": 1,
 
