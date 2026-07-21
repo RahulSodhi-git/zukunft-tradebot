@@ -16,6 +16,7 @@ import time
 import numpy as np
 
 from data import get_ohlcv
+from indicators import adx
 from strategies import STRATEGIES
 from signals import pick_best_strategy, latest_signal, auto_tp_sl, auto_leverage, higher_tf_trend
 
@@ -87,6 +88,24 @@ def log(msg):
         print(line.encode("ascii", "replace").decode("ascii"), flush=True)
 
 
+ACTIVITY_FILE = "activity.log"
+
+
+def note(msg):
+    """Plain-English diary of what the bot did, one simple sentence per line.
+    Written to activity.log so a human can read exactly what happened and why."""
+    try:
+        with open(ACTIVITY_FILE, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {msg}\n")
+    except Exception:
+        pass
+
+
+def _coin(sym):
+    """BTCUSDT -> BTC (nicer to read in the diary)."""
+    return sym[:-4] if sym.endswith("USDT") else sym
+
+
 def _record_close(pos, symbol, exit_price, reason):
     """Write a full row to trade_history.csv when a trade closes."""
     try:
@@ -96,6 +115,13 @@ def _record_close(pos, symbol, exit_price, reason):
         pnl = round(move * lev, 2)
         LOSS_STREAK[symbol] = (LOSS_STREAK.get(symbol, 0) + 1) if pnl < 0 else 0   # win resets
         LAST_CLOSE[symbol] = (time.time(), pos.get("timeframe", "4h"))             # start re-entry cooldown
+        why = {"trailing-stop": "the trailing stop locked in the move",
+               "signal-flip": "the strategy changed its mind and now says the opposite",
+               "closed on exchange": "the position disappeared from the exchange "
+                                     "(stop-loss filled, or it was closed by hand)"}.get(reason, reason)
+        outcome = "PROFIT" if pnl >= 0 else "LOSS"
+        note(f"Closed {_coin(symbol)} ({'long' if side > 0 else 'short'}) at {exit_price:.6g} - "
+             f"{outcome} of {pnl:+.2f}%. Reason: {why}.")
         record({
             "open_time": pos.get("open_time", ""),
             "close_time": time.strftime("%Y-%m-%d %H:%M"),
@@ -181,10 +207,23 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
     else:  # ---- flat: look for a new trade ----
         if LOSS_STREAK.get(symbol, 0) >= r.get("max_losses_per_coin", 2):
             log(f"{symbol}: blocked - {LOSS_STREAK[symbol]} losses in a row, not trading it again")
+            note(f"Skipped {_coin(symbol)} - it already lost {LOSS_STREAK[symbol]} times in a row.")
             return
         if _on_cooldown(symbol, r):
             log(f"{symbol}: re-entry cooldown active (recently closed) -> skip")
             return
+        # CHOP FILTER: trend strength must be high enough, else strategies whipsaw (signal flips)
+        min_adx = r.get("min_adx", 0)
+        if min_adx:
+            try:
+                cur_adx = float(adx(df).iloc[-1])
+            except Exception:
+                cur_adx = None                       # can't measure -> don't block the trade
+            if cur_adx is not None and cur_adx < min_adx:
+                log(f"{symbol}: choppy market (ADX {cur_adx:.0f} < {min_adx}) -> skip")
+                note(f"Skipped {_coin(symbol)} - the market is choppy, not trending "
+                     f"(trend strength {cur_adx:.0f}, needs {min_adx}).")
+                return
         best = pick_best_strategy(df, min_trades, r.get("max_backtest_return_pct", 300))
         if not best:
             log(f"{symbol}: no reliable+profitable strategy right now -> staying flat")
@@ -198,6 +237,9 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
             elif conf < need:                          # require multi-strategy agreement
                 log(f"{symbol}: {name} says {'LONG' if sig > 0 else 'SHORT'} but only {conf} "
                     f"strategies agree (need {need}) -> skip")
+                note(f"Skipped {_coin(symbol)} - {name} wanted to go "
+                     f"{'long' if sig > 0 else 'short'}, but only {conf} strategies agreed "
+                     f"(needs at least {need}).")
             else:
                 htf = _HIGHER_TF.get(timeframe, "1d")     # trend filter: trade only WITH the bigger trend
                 try:
@@ -207,6 +249,9 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 if sig != trend:
                     log(f"{symbol}: {name} {'LONG' if sig > 0 else 'SHORT'} but {htf} trend is "
                         f"{'UP' if trend > 0 else 'DOWN'} -> skip (counter-trend)")
+                    note(f"Skipped {_coin(symbol)} - {name} wanted to go "
+                         f"{'long' if sig > 0 else 'short'}, but the bigger {htf} trend is "
+                         f"{'up' if trend > 0 else 'down'}, so it would be fighting the trend.")
                     return
                 leverage = auto_leverage(df, parr, r)  # auto, capped by max_leverage
                 guards.check_order(symbol, usdt, leverage)
@@ -222,6 +267,10 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 log(f"OPEN {symbol} {'LONG' if sig > 0 else 'SHORT'} {usdt}USDT {leverage}x(auto) "
                     f"via {name} (+{ret:.0f}%, {ntr} trades, {conf} agree) | entry {price:.4f} "
                     f"SL {sl:.4f}(-{slp}%) | trailing {slp}% | stops: {stops}")
+                note(f"Opened a {'LONG (betting up)' if sig > 0 else 'SHORT (betting down)'} trade on "
+                     f"{_coin(symbol)} at {price:.6g} with {usdt} USDT. Chose the {name} strategy "
+                     f"because it scored best in the backtest (+{ret:.0f}%), and {conf} strategies "
+                     f"agreed on this direction. Safety stop-loss placed at {sl:.6g} ({slp}% away).")
 
 
 def _open_news_trade(t, symbol, direction, usdt, r, state, headline):
@@ -241,6 +290,8 @@ def _open_news_trade(t, symbol, direction, usdt, r, state, headline):
                          "stop_placed": "placed" in str(stops)}
         save_state(state)
         log(f"NEWS TRADE {symbol} {'LONG' if direction > 0 else 'SHORT'} {usdt}USDT {leverage}x | {headline}")
+        note(f"Opened a NEWS trade: {'LONG' if direction > 0 else 'SHORT'} on {_coin(symbol)} at "
+             f"{price:.6g}, triggered by the headline: \"{headline}\". Stop-loss at {sl:.6g}.")
         return True
     except guards.RiskError as e:
         log(f"news trade blocked ({symbol}): {e}")
@@ -291,6 +342,9 @@ def run_auto(capital, max_coins=None):
     log(f"AUTO BOT START | capital {capital} USDT | {pct*100:.0f}% per trade | up to {maxc} coins "
         f"(+{r.get('news_slots', 1)} news slot) | "
         f"{'TESTNET (fake money)' if t.testnet else 'LIVE (REAL money)'} | check every {interval}s")
+    note(f"--- Bot started. Capital {capital} USDT, using {pct*100:.0f}% per trade, up to {maxc} coins "
+         f"at once, on {'TESTNET (fake money)' if t.testnet else 'LIVE money'}. "
+         f"Only trading when trend strength (ADX) is at least {r.get('min_adx', 0)}. ---")
     state = load_state()
     seen_news = set()
 
@@ -317,7 +371,8 @@ def run_auto(capital, max_coins=None):
                                       spike_low=r.get("volume_spike_low", 1.5),
                                       spike_high=r.get("volume_spike_high", 2.0),
                                       spike_boost=r.get("volume_spike_boost", 1.5),
-                                      spike_exclude=r.get("volume_spike_exclude"))
+                                      spike_exclude=r.get("volume_spike_exclude"),
+                                      min_adx=r.get("min_adx", 0))
                 save_recommendations(picks)          # publish live suggestions for the dashboard
                 for pick in picks:
                     if slots <= 0:

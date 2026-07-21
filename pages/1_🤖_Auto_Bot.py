@@ -13,8 +13,9 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
-PID, LOG, STATE, HIST, RECS = (ROOT / f for f in
-                               ("bot.pid", "bot.log", "bot_state.json", "trade_history.csv", "recommendations.json"))
+PID, LOG, STATE, HIST, RECS, DIARY = (ROOT / f for f in
+                                      ("bot.pid", "bot.log", "bot_state.json", "trade_history.csv",
+                                       "recommendations.json", "activity.log"))
 
 st.set_page_config(page_title="Auto Bot", page_icon="🤖", layout="wide")
 st.markdown("""<style>
@@ -246,6 +247,24 @@ def dashboard():
                 break
     feed_body = items or "<div class='sub'>No activity yet.</div>"
     st.markdown(f'<div class="feed">{feed_body}</div>', unsafe_allow_html=True)
+
+    # ---- plain-English diary ----
+    st.markdown('<div class="h">📖 What the bot did <span class="sub">(plain English)</span></div>',
+                unsafe_allow_html=True)
+    if DIARY.exists():
+        lines = [ln for ln in DIARY.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+        rows = ""
+        for ln in reversed(lines[-400:][-25:]):
+            when, _, what = ln.partition("  ")
+            c = "#178a3a" if "Opened" in what or "PROFIT" in what else (
+                "#c0392b" if "LOSS" in what else "#98a2b3")
+            rows += (f'<div class="fitem"><span class="ft">{when[11:16]}</span>'
+                     f'<span style="color:{c}">●</span><span>{what}</span></div>')
+        st.markdown(f'<div class="feed">{rows}</div>', unsafe_allow_html=True)
+        st.caption("Full diary: activity.log on the server")
+    else:
+        st.markdown('<div class="sub">No diary yet - starts filling once the bot runs.</div>',
+                    unsafe_allow_html=True)
 
     # ---- performance ----
     if hist is not None and len(hist):
