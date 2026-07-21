@@ -139,6 +139,57 @@ def _record_close(pos, symbol, exit_price, reason):
         log(f"history record failed ({symbol}): {e}")
 
 
+def _trail_level(pos, price, r):
+    """Update the peak and work out where the trailing stop currently sits.
+    Shared by the fast 1s watcher AND the slow loop so they can never disagree.
+    Returns (stop_price, armed, peak)."""
+    side, entry = pos["side"], pos["entry"]
+    peak = pos.get("peak", entry)
+    peak = max(peak, price) if side > 0 else min(peak, price)   # best price reached so far
+    pos["peak"] = peak
+    peak_profit = (peak / entry - 1) * 100 * side
+    stop = pos["sl"]                                            # below activation: hard SL only
+    armed = peak_profit >= r.get("trail_activation_pct", 2.0)
+    if armed:                                                   # trailing kicks in after +act% profit
+        trail = (r.get("trail_pct_tight", 1.2) if peak_profit >= r.get("trail_tighten_at_pct", 5.0)
+                 else r.get("trail_pct_normal", 2.0))           # tighten once deep in profit
+        stop = (max(pos["sl"], peak * (1 - trail / 100)) if side > 0
+                else min(pos["sl"], peak * (1 + trail / 100)))
+    return stop, armed, peak
+
+
+def watch_positions(t, r, state):
+    """FAST loop (runs every second): live prices + trailing maths only.
+    No downloads, no backtests. One API call covers every open trade.
+    This is what closes a winner the moment it turns, instead of ~2.5 min later."""
+    if not state:
+        return
+    try:
+        prices = t.futures_prices_all()          # ONE request for all symbols
+    except Exception:
+        return                                   # network blip: the slow loop still covers us
+    for sym in list(state.keys()):
+        pos, price = state.get(sym), prices.get(sym)
+        if not pos or not price:
+            continue
+        try:
+            old_peak = pos.get("peak", pos["entry"])
+            stop, armed, peak = _trail_level(pos, price, r)
+            side = pos["side"]
+            # only the TRAILING exit here - the 20% hard stop is a real order on the exchange
+            if armed and (price <= stop if side > 0 else price >= stop):
+                _record_close(pos, sym, price, "trailing-stop")
+                t.close_futures(sym)
+                t.cancel_open_orders(sym)
+                state.pop(sym, None)
+                save_state(state)
+                log(f"CLOSE {sym} @ {price:.6g}  (trailing-stop, 1s watch)")
+            elif peak != old_peak:
+                save_state(state)                # remember the new high water mark
+        except Exception as e:
+            log(f"fast watch {sym}: {e}")
+
+
 def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
     """One decision cycle: manage the open trade, or look for a new one."""
     min_trades = r.get("min_trades_for_strategy", 20)
@@ -170,25 +221,11 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
             flipped = cur != side and cur != 0
         else:
             flipped = False               # news trade: no strategy -> exit only on trailing stop
-        entry = pos["entry"]
-        peak = pos.get("peak", entry)
-        peak = max(peak, price) if side > 0 else min(peak, price)
-        peak_profit = (peak / entry - 1) * 100 * side          # best profit reached so far
-        act = r.get("trail_activation_pct", 2.0)
-
-        stop = pos["sl"]                                       # below activation: hard SL only (room to grow)
-        armed = peak_profit >= act
-        if armed:                                             # trailing kicks in only after +act% profit
-            trail = (r.get("trail_pct_tight", 1.2) if peak_profit >= r.get("trail_tighten_at_pct", 5.0)
-                     else r.get("trail_pct_normal", 2.0))     # tighten once deep in profit
-            if side > 0:
-                stop = max(pos["sl"], peak * (1 - trail / 100))
-            else:
-                stop = min(pos["sl"], peak * (1 + trail / 100))
+        old_peak = pos.get("peak", pos["entry"])
+        stop, armed, peak = _trail_level(pos, price, r)         # same maths as the fast watcher
         hit = price <= stop if side > 0 else price >= stop
 
-        if peak != pos.get("peak"):
-            pos["peak"] = peak
+        if peak != old_peak:
             save_state(state)
         reason = "trailing-stop" if hit else ("signal-flip" if flipped else None)
         if reason:
@@ -344,7 +381,9 @@ def run_auto(capital, max_coins=None):
         f"{'TESTNET (fake money)' if t.testnet else 'LIVE (REAL money)'} | check every {interval}s")
     note(f"--- Bot started. Capital {capital} USDT, using {pct*100:.0f}% per trade, up to {maxc} coins "
          f"at once, on {'TESTNET (fake money)' if t.testnet else 'LIVE money'}. "
-         f"Only trading when trend strength (ADX) is at least {r.get('min_adx', 0)}. ---")
+         f"Only trading when trend strength (ADX) is at least {r.get('min_adx', 0)}. "
+         f"Watching open trades every {r.get('watch_interval_seconds', 1)}s, "
+         f"looking for new trades every {interval}s. ---")
     state = load_state()
     seen_news = set()
 
@@ -398,7 +437,16 @@ def run_auto(capital, max_coins=None):
             log(f"BLOCKED by safety rule: {e}")
         except Exception as e:
             log(f"auto error (will retry): {e}")
-        time.sleep(interval)
+        # ---- FAST WATCH: until the next scan is due, check live prices every second ----
+        fast = max(0.5, float(r.get("watch_interval_seconds", 1)))
+        deadline = time.time() + interval
+        while time.time() < deadline:
+            t0 = time.time()
+            try:
+                watch_positions(t, r, state)
+            except Exception as e:
+                log(f"fast watch error: {e}")
+            time.sleep(max(0.2, fast - (time.time() - t0)))   # keep the true cycle at ~fast seconds
 
 
 def run_bot(symbol, usdt, timeframe=TIMEFRAME):

@@ -81,6 +81,18 @@ class BinanceTrader:
             m = m[0] if m else {}
         return float(m["markPrice"])
 
+    def futures_prices_all(self):
+        """EVERY futures price in ONE request -> {symbol: price}.
+        Used by the fast 1-second watcher: 10 open trades still cost a single call."""
+        t = self.fut.futures_symbol_ticker()
+        out = {}
+        for x in (t if isinstance(t, list) else [t]):
+            try:
+                out[x["symbol"]] = float(x["price"])
+            except (KeyError, TypeError, ValueError):
+                continue
+        return out
+
     def _price_precision(self, symbol):
         for s in self.fut.futures_exchange_info()["symbols"]:
             if s["symbol"] == symbol.upper():

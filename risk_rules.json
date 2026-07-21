@@ -19,6 +19,7 @@
   "volume_spike_exclude": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT"],
   "default_leverage": 1,
   "check_interval_seconds": 120,
+  "watch_interval_seconds": 1,
 
   "trade_pct_of_capital": 0.10,
   "max_concurrent_positions": 10,
