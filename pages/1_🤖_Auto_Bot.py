@@ -136,6 +136,15 @@ def dashboard():
             state = json.load(open(STATE))
         except Exception:
             pass
+    rules = {}
+    try:
+        rules = json.load(open(ROOT / "risk_rules.json"))
+    except Exception:
+        pass
+    t_act = rules.get("trail_activation_pct", 2.0)          # trailing arms at +this%
+    t_tighten = rules.get("trail_tighten_at_pct", 5.0)      # tightens past +this%
+    t_norm = rules.get("trail_pct_normal", 2.0)
+    t_tight = rules.get("trail_pct_tight", 1.2)
     hist = None
     if HIST.exists():
         try:
@@ -176,6 +185,21 @@ def dashboard():
         stt = state.get(sym, {})
         sl = stt.get("sl", entry * (1 - 0.20 * side))
         strat = stt.get("strategy", "—")
+        # ---- trailing stop: peak so far, then where the trailing exit sits ----
+        peak = stt.get("peak", entry)
+        peak = max(peak, mark) if side > 0 else min(peak, mark)   # include latest tick
+        peak_profit = (peak / entry - 1) * 100 * side if entry else 0
+        if peak_profit >= t_act:                                  # armed
+            tpct = t_tight if peak_profit >= t_tighten else t_norm
+            tstop = peak * (1 - tpct / 100) if side > 0 else peak * (1 + tpct / 100)
+            locked = (tstop / entry - 1) * 100 * side             # profit locked in
+            tcol = "#178a3a" if locked >= 0 else "#c0392b"
+            trail_line = (f'🔒 trailing {tpct:g}% &middot; <b>{fnum(tstop)}</b> '
+                          f'<span style="color:{tcol}">({locked:+.2f}%)</span> '
+                          f'&middot; peak {fnum(peak)} ({peak_profit:+.2f}%)')
+        else:                                                     # not armed yet
+            trail_line = (f'trailing off &middot; arms at +{t_act:g}% '
+                          f'(best so far {peak_profit:+.2f}%)')
         col = "#178a3a" if pl >= 0 else "#c0392b"
         bcol = "#178a3a" if side > 0 else "#c0392b"
         bbg = "rgba(23,138,58,.12)" if side > 0 else "rgba(192,57,43,.12)"
@@ -186,7 +210,8 @@ def dashboard():
             f'<span class="badge" style="background:{bbg};color:{bcol}">{arrow} {txt}</span>'
             f'<span style="font-weight:500">{sym}</span><span class="sub" style="margin:0">{strat}</span>'
             f'<span style="margin-left:auto;font-weight:500;color:{col};font-size:16px">{pl:+.1f}%</span></div>'
-            f'<div class="sub">entry {fnum(entry)} · now {fnum(mark)} · stop {fnum(sl)}</div>'
+            f'<div class="sub">entry {fnum(entry)} · now {fnum(mark)} · safety stop {fnum(sl)}</div>'
+            f'<div class="sub" style="margin-top:.1rem">{trail_line}</div>'
             f'<div class="track"><div class="eline" style="left:66.7%"></div>'
             f'<div class="dot" style="left:{posp:.0f}%;background:{col}"></div></div></div>',
             unsafe_allow_html=True)
