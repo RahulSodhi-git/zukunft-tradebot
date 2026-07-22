@@ -237,7 +237,7 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
             log(f"CLOSE {symbol} @ {price:.4f}  ({reason})")
         else:
             tag = "LONG" if side > 0 else "SHORT"
-            pl = (price / entry - 1) * 100 * side
+            pl = (price / pos["entry"] - 1) * 100 * side
             log(f"HOLD {symbol} {tag} @ {price:.4f} | {'trailing' if armed else 'SL-only'} stop {stop:.4f} "
                 f"| peak {peak:.4f} | P/L {pl:+.1f}% | {pos.get('strategy', 'news')}")
 
