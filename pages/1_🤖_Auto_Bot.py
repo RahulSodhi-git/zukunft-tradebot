@@ -294,10 +294,19 @@ def dashboard():
     # ---- performance ----
     if hist is not None and len(hist):
         st.markdown('<div class="h">📈 Performance</div>', unsafe_allow_html=True)
-        pcols = st.columns([2, 1, 1])
-        pcols[0].line_chart(hist["pnl"].cumsum().rename("cumulative P/L %"), height=150)
-        pcols[1].metric("Total P/L", f"{hist['pnl'].sum():+.1f}%")
-        pcols[2].metric("Best / worst", f"{hist['pnl'].max():+.0f} / {hist['pnl'].min():+.0f}")
+        pcols = st.columns(2)
+        # left: all-time cumulative P/L (unchanged)
+        pcols[0].caption(f"Cumulative P/L — all time ({hist['pnl'].sum():+.1f}%)")
+        pcols[0].line_chart(hist["pnl"].cumsum().rename("cumulative P/L %"), height=160)
+        # right: last-24h cumulative P/L
+        h24 = hist.copy()
+        h24["_ct"] = pd.to_datetime(h24["close_time"], errors="coerce")
+        h24 = h24[h24["_ct"] >= pd.Timestamp.now() - pd.Timedelta(hours=24)].sort_values("_ct")
+        pcols[1].caption(f"Cumulative P/L — last 24h ({len(h24)} trades, {h24['pnl'].sum():+.1f}%)")
+        if len(h24):
+            pcols[1].line_chart(h24["pnl"].cumsum().rename("last 24h P/L %"), height=160)
+        else:
+            pcols[1].info("No trades closed in the last 24 hours yet.")
 
     # ---- trade history (simple, real prices) ----
     if hist is not None and len(hist):
