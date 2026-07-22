@@ -1,4 +1,4 @@
-"""Crypto Strategy Analyzer — backtest long/short + leverage strategies, ranked & filterable."""
+"""Vivek Trading Bot — strategy analyzer: backtest long/short + leverage strategies, ranked & filterable."""
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -7,11 +7,11 @@ from data import get_ohlcv, get_symbols
 from strategies import STRATEGIES
 from backtest import run
 
-st.set_page_config(page_title="Crypto Strategy Analyzer", page_icon="📊", layout="wide")
+st.set_page_config(page_title="Vivek Trading Bot", page_icon="📊", layout="wide")
 
-st.title("📊 Crypto Strategy Analyzer")
-st.caption("Backtest 28 long/short + leverage strategies on real Binance data — returns are NET (after ~0.05%/side Binance fees). "
-           "See the 🤖 Auto Bot page to trade automatically.")
+st.title("📊 Vivek Trading Bot")
+st.caption("Backtest long/short + leverage strategies on real Binance data — returns are NET (after ~0.05%/side Binance fees). "
+           "See the 🤖 Vivek Trading Bot page in the sidebar to trade automatically.")
 
 
 @st.cache_data(ttl=3600)

@@ -1,4 +1,4 @@
-"""Auto Bot — clean live dashboard: status, open positions, auto suggestions,
+"""Vivek Trading Bot — clean live dashboard: status, open positions, auto suggestions,
 activity feed, performance. Suggestions auto-update from the bot's own scan (no button)."""
 import json
 import os
@@ -17,7 +17,7 @@ PID, LOG, STATE, HIST, RECS, DIARY = (ROOT / f for f in
                                       ("bot.pid", "bot.log", "bot_state.json", "trade_history.csv",
                                        "recommendations.json", "activity.log"))
 
-st.set_page_config(page_title="Auto Bot", page_icon="🤖", layout="wide")
+st.set_page_config(page_title="Vivek Trading Bot", page_icon="🤖", layout="wide")
 st.markdown("""<style>
 .scard{background:#f5f7fa;border:1px solid #e6e9ef;border-radius:12px;padding:.7rem .9rem}
 .scard .lbl{color:#667085;font-size:12px}.scard .val{font-size:20px;font-weight:500;margin-top:.1rem}
@@ -40,7 +40,7 @@ st.markdown("""<style>
 .rsub{color:#98a2b3;font-size:11px}
 </style>""", unsafe_allow_html=True)
 
-st.title("🤖 Auto Trading Bot")
+st.title("🤖 Vivek Trading Bot")
 
 # ---------- process helpers (cross-platform) ----------
 def running_pid():
