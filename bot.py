@@ -388,11 +388,16 @@ def run_auto(capital, max_coins=None):
     interval = r.get("check_interval_seconds", 300)
     maxc = max_coins or r.get("max_concurrent_positions", 10)
     pct = r.get("trade_pct_of_capital", 0.10)
-    log(f"AUTO BOT START | capital {capital} USDT | {pct*100:.0f}% per trade | up to {maxc} coins "
-        f"(+{r.get('news_slots', 1)} news slot) | "
+    try:
+        wallet0 = t.futures_balance().get("USDT") or capital
+    except Exception:
+        wallet0 = capital
+    log(f"AUTO BOT START | sizing {pct*100:.0f}% of futures wallet (~{wallet0:.0f} USDT now) "
+        f"| ISOLATED margin | up to {maxc} coins (+{r.get('news_slots', 1)} news slot) | "
         f"{'TESTNET (fake money)' if t.testnet else 'LIVE (REAL money)'} | check every {interval}s")
-    note(f"--- Bot started. Capital {capital} USDT, using {pct*100:.0f}% per trade, up to {maxc} coins "
-         f"at once, on {'TESTNET (fake money)' if t.testnet else 'LIVE money'}. "
+    note(f"--- Bot started. Sizing each trade at {pct*100:.0f}% of the live futures wallet "
+         f"(~{wallet0:.0f} USDT now), ISOLATED margin, up to {maxc} coins "
+         f"on {'TESTNET (fake money)' if t.testnet else 'LIVE money'}. "
          f"Only trading when trend strength (ADX) is at least {r.get('min_adx', 0)} "
          f"and volatility (ATR) is at most {r.get('max_atr_pct', 0)}%. "
          f"Watching open trades every {r.get('watch_interval_seconds', 1)}s, "
@@ -404,7 +409,14 @@ def run_auto(capital, max_coins=None):
         try:
             r = rules()
             coins = r.get("allowed_symbols") or None       # empty list -> dynamic all-coins scan
-            trade_usdt = round(min(capital * r.get("trade_pct_of_capital", 0.10),
+            # size each trade off the LIVE futures wallet balance (10% of it), so it tracks the
+            # real account automatically: $1000 -> $100, $900 -> $90. Falls back to the launch
+            # capital only if the balance can't be read.
+            try:
+                wallet = t.futures_balance().get("USDT") or capital
+            except Exception:
+                wallet = capital
+            trade_usdt = round(min(wallet * r.get("trade_pct_of_capital", 0.10),
                                    r.get("max_usdt_per_trade", 500)), 2)
             # 1) manage every open position (regular + news) — isolate each coin
             for sym in list(state.keys()):

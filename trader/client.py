@@ -47,11 +47,21 @@ class BinanceTrader:
                 break
         return round((usdt_amount * leverage) / price, prec)
 
+    def _ensure_isolated(self, symbol):
+        """Force ISOLATED margin on this symbol (each trade's risk stays walled off).
+        Binance errors -4046 'no need to change' when it's already isolated — ignore that."""
+        try:
+            self.fut.futures_change_margin_type(symbol=symbol.upper(), marginType="ISOLATED")
+        except Exception as e:
+            if "-4046" not in str(e) and "No need to change" not in str(e):
+                raise                            # a real problem -> let the caller see it
+
     def futures_market_order(self, symbol, side, usdt_amount, leverage=1):
-        """side = BUY (long) or SELL (short)."""
+        """side = BUY (long) or SELL (short). Always ISOLATED margin."""
         if self.dry_run:
             return {"dry_run": True,
-                    "would": f"FUTURES {side} {usdt_amount} USDT of {symbol} at {leverage}x"}
+                    "would": f"FUTURES {side} {usdt_amount} USDT of {symbol} at {leverage}x (isolated)"}
+        self._ensure_isolated(symbol)            # isolated margin only
         self.fut.futures_change_leverage(symbol=symbol.upper(), leverage=leverage)
         qty = self._fut_qty(symbol, usdt_amount, leverage)
         return self.fut.futures_create_order(symbol=symbol.upper(), side=side.upper(),
