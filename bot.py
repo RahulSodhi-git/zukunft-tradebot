@@ -16,7 +16,7 @@ import time
 import numpy as np
 
 from data import get_ohlcv
-from indicators import adx
+from indicators import adx, atr
 from strategies import STRATEGIES
 from signals import pick_best_strategy, latest_signal, auto_tp_sl, auto_leverage, higher_tf_trend
 
@@ -261,6 +261,18 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 note(f"Skipped {_coin(symbol)} - the market is choppy, not trending "
                      f"(trend strength {cur_adx:.0f}, needs {min_adx}).")
                 return
+        # VOLATILITY GATE: skip hyper-volatile coins — that's where the -20% blowups cluster
+        max_atr = r.get("max_atr_pct", 0)
+        if max_atr:
+            try:
+                cur_atr = float(atr(df, 14).iloc[-1]) / price * 100
+            except Exception:
+                cur_atr = None                       # can't measure -> don't block the trade
+            if cur_atr is not None and cur_atr > max_atr:
+                log(f"{symbol}: too volatile (ATR {cur_atr:.1f}% > {max_atr}%) -> skip")
+                note(f"Skipped {_coin(symbol)} - too volatile/risky "
+                     f"(price swings ~{cur_atr:.1f}% per candle, limit {max_atr}%).")
+                return
         best = pick_best_strategy(df, min_trades, r.get("max_backtest_return_pct", 300))
         if not best:
             log(f"{symbol}: no reliable+profitable strategy right now -> staying flat")
@@ -381,7 +393,8 @@ def run_auto(capital, max_coins=None):
         f"{'TESTNET (fake money)' if t.testnet else 'LIVE (REAL money)'} | check every {interval}s")
     note(f"--- Bot started. Capital {capital} USDT, using {pct*100:.0f}% per trade, up to {maxc} coins "
          f"at once, on {'TESTNET (fake money)' if t.testnet else 'LIVE money'}. "
-         f"Only trading when trend strength (ADX) is at least {r.get('min_adx', 0)}. "
+         f"Only trading when trend strength (ADX) is at least {r.get('min_adx', 0)} "
+         f"and volatility (ATR) is at most {r.get('max_atr_pct', 0)}%. "
          f"Watching open trades every {r.get('watch_interval_seconds', 1)}s, "
          f"looking for new trades every {interval}s. ---")
     state = load_state()
@@ -411,7 +424,8 @@ def run_auto(capital, max_coins=None):
                                       spike_high=r.get("volume_spike_high", 2.0),
                                       spike_boost=r.get("volume_spike_boost", 1.5),
                                       spike_exclude=r.get("volume_spike_exclude"),
-                                      min_adx=r.get("min_adx", 0))
+                                      min_adx=r.get("min_adx", 0),
+                                      max_atr_pct=r.get("max_atr_pct", 0))
                 save_recommendations(picks)          # publish live suggestions for the dashboard
                 for pick in picks:
                     if slots <= 0:

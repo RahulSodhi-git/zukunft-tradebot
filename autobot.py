@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from data import get_ohlcv
-from indicators import adx
+from indicators import adx, atr
 from strategies import STRATEGIES
 from backtest import run
 from signals import auto_leverage
@@ -41,7 +41,7 @@ def _fetch(task):
 def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005,
                   max_leverage=5, coin_limit=120, max_return=300,
                   spike_low=1.5, spike_high=2.0, spike_boost=1.5, spike_exclude=None,
-                  min_adx=0):
+                  min_adx=0, max_atr_pct=0):
     """Scan ALL liquid coins (dynamic, ranked by volume) → ranked best coins to trade.
     coin_limit caps how many of the most-liquid coins to scan (0 = every liquid coin).
     Each pick includes 'confirmations' = how many strategies agree on the direction."""
@@ -74,6 +74,15 @@ def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005,
                 coin_adx = None                # can't measure -> don't block
             if coin_adx is not None and coin_adx < min_adx:
                 continue
+        # VOLATILITY GATE: skip hyper-volatile coins — that's where the -20% blowups cluster
+        coin_atr = None
+        if max_atr_pct:
+            try:
+                coin_atr = float(atr(dft, 14).iloc[-1]) / dft["close"].iloc[-1] * 100
+            except Exception:
+                coin_atr = None                # can't measure -> don't block
+            if coin_atr is not None and coin_atr > max_atr_pct:
+                continue
         trend = higher_tf_trend(dfh)           # +1 up / -1 down (daily)
 
         sigs, best = {}, None
@@ -99,6 +108,7 @@ def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005,
         best["confirmations"] = sum(1 for v in sigs.values() if v == best["signal"])
         best["trend"] = "UP" if trend > 0 else "DOWN"
         best["adx"] = round(coin_adx) if coin_adx is not None else None
+        best["atr"] = round(coin_atr, 1) if coin_atr is not None else None
         best["leverage"] = auto_leverage(dft, np.asarray(STRATEGIES[best["strategy"]][0](dft), float),
                                          {"max_leverage": max_leverage})
         vols = dft["volume"].values             # volume spike (free — df already loaded)

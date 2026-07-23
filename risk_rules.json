@@ -8,6 +8,7 @@
   "min_trades_for_strategy": 20,
   "min_confirmations": 3,
   "min_adx": 30,
+  "max_atr_pct": 6.0,
   "scan_coin_limit": 120,
   "max_losses_per_coin": 2,
   "max_backtest_return_pct": 300,
