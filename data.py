@@ -46,17 +46,43 @@ def get_ohlcv(symbol="BTCUSDT", interval="1d", limit=500, closed_only=False):
     return df
 
 
+_TRADFI = None
+
+
+def tradfi_symbols():
+    """USDT 'TradFi' / EQUITY perpetuals (e.g. MSTR, INTC, AMD) — these need a signed
+    TradFi agreement and cannot be traded on the normal account (error -4411), so we
+    drop them from the tradeable universe. Cached for the life of the process."""
+    global _TRADFI
+    if _TRADFI is not None:
+        return _TRADFI
+    out = set()
+    try:
+        info = _get(FUT_HOSTS, "/fapi/v1/exchangeInfo", {})
+        for s in info.get("symbols", []):
+            if (s.get("underlyingType") == "EQUITY"
+                    or s.get("contractType") == "TRADIFI_PERPETUAL"
+                    or "TradFi" in (s.get("underlyingSubType") or [])):
+                out.add(s.get("symbol"))
+    except Exception:
+        pass
+    _TRADFI = out
+    return out
+
+
 def tradeable_universe(min_quote_volume=1_000_000, limit=0):
     """ALL USDT perpetual futures with real 24h volume, ranked most-liquid first.
-    Fully dynamic — no fixed list. limit=0 means every liquid coin; limit=N caps to top N."""
+    Fully dynamic — no fixed list. limit=0 means every liquid coin; limit=N caps to top N.
+    Excludes TradFi/EQUITY perpetuals (untradeable without the TradFi agreement)."""
     try:
         data = _get(FUT_HOSTS, "/fapi/v1/ticker/24hr", {})
     except Exception:
         return []
+    skip = tradfi_symbols()                               # drop stock/equity perpetuals
     rows = []
     for d in data:
         s = d.get("symbol", "")
-        if not s.endswith("USDT"):
+        if not s.endswith("USDT") or s in skip:
             continue
         try:
             vol = float(d["quoteVolume"])
