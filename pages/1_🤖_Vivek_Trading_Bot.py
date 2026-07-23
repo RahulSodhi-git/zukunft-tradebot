@@ -112,27 +112,19 @@ def save_setting(key, value):
 _cfg = load_rules()
 saved_max = int(_cfg.get("max_concurrent_positions", 10))     # shared value, same for all users
 
-# capital is now automatic = the live futures wallet balance
-wallet_bal = None
-try:
-    from trader.client import BinanceTrader
-    wallet_bal = BinanceTrader().futures_balance().get("USDT")
-except Exception:
-    pass
-
-c1, c2, c3, c4 = st.columns([1.4, 1.4, 1, 1])
-c1.metric("💰 Capital (auto = wallet)", f"${wallet_bal:,.0f}" if wallet_bal is not None else "—")
+# Capital is automatic now (= live futures wallet balance, shown in the status bar below),
+# so there is no capital input here. Only the shared Max-coins setting + Start/Stop.
+c2, c3, c4 = st.columns([2, 1, 1])
 max_coins = c2.slider("🪙 Max coins", 1, 10, saved_max, help="Shared setting — saved on the server, "
-                      "so every user sees the same value.")
+                      "so every user sees the same value. Capital is the live wallet balance (auto).")
 # keep the shared file in sync the moment the slider is moved (uniform for everyone)
 if can_trade and max_coins != saved_max:
     save_setting("max_concurrent_positions", int(max_coins))
 pid = running_pid()
 if can_trade and not pid and c3.button("▶ Start", type="primary", use_container_width=True):
     save_setting("max_concurrent_positions", int(max_coins))   # persist before launch
-    cap_arg = wallet_bal or 1000                                # fallback only; bot reads wallet live
-    with open(LOG, "a") as f:
-        p = subprocess.Popen([sys.executable, "bot.py", "auto", str(cap_arg), str(max_coins)],
+    with open(LOG, "a") as f:                                  # capital arg is a fallback; bot reads wallet live
+        p = subprocess.Popen([sys.executable, "bot.py", "auto", "1000", str(max_coins)],
                              cwd=str(ROOT), stdout=f, stderr=f)
     PID.write_text(str(p.pid))
     st.rerun()
