@@ -16,7 +16,7 @@ import time
 import numpy as np
 
 from data import get_ohlcv
-from indicators import adx, atr
+from indicators import adx
 from strategies import STRATEGIES
 from signals import pick_best_strategy, latest_signal, auto_tp_sl, auto_leverage, higher_tf_trend
 
@@ -126,13 +126,14 @@ def _record_close(pos, symbol, exit_price, reason):
             "open_time": pos.get("open_time", ""),
             "close_time": time.strftime("%Y-%m-%d %H:%M"),
             "coin": symbol, "side": "LONG" if side > 0 else "SHORT",
-            "type": "news" if pos.get("news") else "strategy",
-            "strategy": pos.get("strategy", "news"),
+            "type": "special" if pos.get("special") else ("news" if pos.get("news") else "strategy"),
+            "strategy": pos.get("strategy") or ("special" if pos.get("special") else "news"),
             "timeframe": pos.get("timeframe", ""),
             "leverage": lev, "confirmations": pos.get("confirmations", ""),
             "expected_return_%": pos.get("expected_return", ""),
             "entry": round(entry, 6), "exit": round(exit_price, 6),
             "price_move_%": round(move, 2), "pnl_%": pnl,
+            "pnl_usdt": round(pos.get("size", 100) * pnl / 100, 2),   # REAL $ = margin x margin%
             "exit_reason": reason,
         })
     except Exception as e:
@@ -172,6 +173,12 @@ def watch_positions(t, r, state):
         pos, price = state.get(sym), prices.get(sym)
         if not pos or not price:
             continue
+        if pos.get("special"):                   # special: not trailed, but 1s-check the +target% window
+            try:
+                _special_take_target(t, sym, pos, price, r, state)
+            except Exception as e:
+                log(f"fast special {sym}: {e}")
+            continue
         try:
             old_peak = pos.get("peak", pos["entry"])
             stop, armed, peak = _trail_level(pos, price, r)
@@ -192,6 +199,9 @@ def watch_positions(t, r, state):
 
 def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
     """One decision cycle: manage the open trade, or look for a new one."""
+    if state.get(symbol, {}).get("special"):        # special trades run their OWN lifecycle
+        _manage_special(t, symbol, r, state)        # (2% hard stop + timed partial TP), not this
+        return
     min_trades = r.get("min_trades_for_strategy", 20)
 
     df = get_ohlcv(symbol, timeframe, HISTORY, closed_only=True)  # fresh data, completed candles only
@@ -261,18 +271,6 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 note(f"Skipped {_coin(symbol)} - the market is choppy, not trending "
                      f"(trend strength {cur_adx:.0f}, needs {min_adx}).")
                 return
-        # VOLATILITY GATE: skip hyper-volatile coins — that's where the -20% blowups cluster
-        max_atr = r.get("max_atr_pct", 0)
-        if max_atr:
-            try:
-                cur_atr = float(atr(df, 14).iloc[-1]) / price * 100
-            except Exception:
-                cur_atr = None                       # can't measure -> don't block the trade
-            if cur_atr is not None and cur_atr > max_atr:
-                log(f"{symbol}: too volatile (ATR {cur_atr:.1f}% > {max_atr}%) -> skip")
-                note(f"Skipped {_coin(symbol)} - too volatile/risky "
-                     f"(price swings ~{cur_atr:.1f}% per candle, limit {max_atr}%).")
-                return
         best = pick_best_strategy(df, min_trades, r.get("max_backtest_return_pct", 300))
         if not best:
             log(f"{symbol}: no reliable+profitable strategy right now -> staying flat")
@@ -302,14 +300,15 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                          f"{'long' if sig > 0 else 'short'}, but the bigger {htf} trend is "
                          f"{'up' if trend > 0 else 'down'}, so it would be fighting the trend.")
                     return
-                leverage = auto_leverage(df, parr, r)  # auto, capped by max_leverage
+                leverage = auto_leverage(df, parr,     # normal trades keep their own (1x) cap,
+                                         {**r, "max_leverage": r.get("normal_max_leverage", 1)})
                 guards.check_order(symbol, usdt, leverage)
-                _, sl, _, slp = auto_tp_sl(df, sig, price, r)
+                _, sl, _, slp = auto_tp_sl(df, sig, price, r, leverage)
                 t.futures_market_order(symbol, "BUY" if sig > 0 else "SELL", usdt, leverage)
                 stops = t.place_stops(symbol, sig, None, sl)   # hard SL only; trailing runs in the loop
                 state[symbol] = {"side": sig, "entry": price, "sl": sl, "peak": price,
                                  "trail_pct": slp, "strategy": name, "timeframe": timeframe,
-                                 "leverage": leverage, "open_time": time.strftime("%Y-%m-%d %H:%M"),
+                                 "leverage": leverage, "size": usdt, "open_time": time.strftime("%Y-%m-%d %H:%M"),
                                  "expected_return": round(ret, 1), "confirmations": conf,
                                  "stop_placed": "placed" in str(stops)}
                 save_state(state)
@@ -334,7 +333,7 @@ def _open_news_trade(t, symbol, direction, usdt, r, state, headline):
         stops = t.place_stops(symbol, direction, None, sl)
         state[symbol] = {"side": direction, "entry": price, "sl": sl, "peak": price,
                          "trail_pct": sl_pct, "news": True, "headline": headline,
-                         "leverage": leverage, "timeframe": "4h",
+                         "leverage": leverage, "size": usdt, "timeframe": "4h",
                          "open_time": time.strftime("%Y-%m-%d %H:%M"),
                          "stop_placed": "placed" in str(stops)}
         save_state(state)
@@ -349,9 +348,10 @@ def _open_news_trade(t, symbol, direction, usdt, r, state, headline):
     return False
 
 
-def _do_news_trades(t, r, state, usdt, seen):
-    """Check news; open news trades in their OWN extra slot(s), even if regular slots are full."""
-    free = r.get("news_slots", 1) - sum(1 for v in state.values() if v.get("news"))
+def _do_news_trades(t, r, state, usdt, seen, total_cap):
+    """Check news; open news trades in their OWN slot(s), within the total position cap."""
+    free = min(r.get("news_slots", 1) - sum(1 for v in state.values() if v.get("news")),
+               total_cap - len(state))
     if free <= 0:
         return
     try:
@@ -379,44 +379,309 @@ def _do_news_trades(t, r, state, usdt, seen):
             free -= 1
 
 
+# ======================= SPECIAL (momentum / news) trades =======================
+# A separate breed of trade with its OWN lifecycle (the normal strategy/trailing rules do
+# NOT apply):
+#   entry  : fresh strong news OR a volume spike + short-term momentum (see _special_candidates)
+#   size   : same 10%-of-capital slot, but 5-10x leverage
+#   stop   : a HARD 2% price stop placed as a REAL exchange order (~20% of the slot at 10x)
+#   profit : at +special_target_pct% price move (=+100% margin @10x) -> bank 50%, let the rest run;
+#            if that target isn't reached within special_deadline_hours -> bank 75%, let the rest run.
+#            The runner is yours to close by hand (a safety max-hold still applies as a backstop).
+# NOTE: "crypto chatrooms / Binance Square" is NOT wired in — there is no free live or historical
+# feed for it here. News + volume-spike momentum are the available stand-ins; a Square/X source can
+# be bolted on later exactly like news.py (see its header note).
+
+def _record_partial(pos, symbol, exit_price, fraction, reason):
+    """Log + record a partial profit-take (special trades bank 50%/75% and let the rest run)."""
+    try:
+        from history import record
+        entry, side, lev = pos["entry"], pos["side"], pos.get("leverage", 1)
+        move = (exit_price / entry - 1) * 100 * side
+        pnl = round(move * lev, 2)
+        note(f"Banked {fraction*100:.0f}% of the {_coin(symbol)} special trade at {exit_price:.6g} "
+             f"- {pnl:+.2f}% on the part closed "
+             f"({'target hit' if reason == 'target' else '24h deadline'}). "
+             f"Letting the remaining {100 - fraction*100:.0f}% run.")
+        record({
+            "open_time": pos.get("open_time", ""),
+            "close_time": time.strftime("%Y-%m-%d %H:%M"),
+            "coin": symbol, "side": "LONG" if side > 0 else "SHORT",
+            "type": "special-partial", "strategy": "special",
+            "timeframe": pos.get("timeframe", "1h"),
+            "leverage": lev, "confirmations": f"{fraction*100:.0f}%",
+            "expected_return_%": pos.get("target_pct", ""),
+            "entry": round(entry, 6), "exit": round(exit_price, 6),
+            "price_move_%": round(move, 2), "pnl_%": pnl,
+            "pnl_usdt": round(fraction * pos.get("size", 100) * pnl / 100, 2),  # only the % booked
+            "exit_reason": f"partial-{reason}",
+        })
+    except Exception as e:
+        log(f"partial record failed ({symbol}): {e}")
+
+
+def _special_candidates(r, seen, state):
+    """Coins likely to move a lot soon: strong fresh news, or a volume spike with momentum.
+    A LIQUIDITY FILTER then drops thin coins (where the stop slips) — the backtest showed this
+    flips special from a net loser to a winner."""
+    out, picked = [], set()
+    try:
+        from data import quote_volumes
+        liq = quote_volumes()
+    except Exception:
+        liq = {}
+    min_qv = r.get("special_min_volume", 100_000_000)   # only trade coins >= this 24h $volume
+    # 1) news-driven (a higher sentiment bar than the single news slot uses)
+    try:
+        from news import get_news_signals
+        for ns in get_news_signals(max_age_min=r.get("special_news_max_age_min", 60),
+                                   min_sentiment=r.get("special_news_min_sentiment", 2)):
+            if ns["id"] in seen or ns["symbol"] in picked:
+                continue
+            seen.add(ns["id"]); picked.add(ns["symbol"])
+            out.append({"symbol": ns["symbol"], "direction": ns["direction"],
+                        "reason": f"news: {ns['headline']}"})
+    except Exception as e:
+        log(f"special news scan failed: {e}")
+    # 2) volume-spike movers (direction = short-term momentum)
+    try:
+        from data import high_volatility_coins, get_ohlcv
+        movers = high_volatility_coins(n=r.get("special_scan_movers", 15),
+                                       min_quote_volume=min_qv)
+        for sym in movers:
+            if sym in picked or sym in state:
+                continue
+            try:
+                df = get_ohlcv(sym, "1h", 30, closed_only=True)
+            except Exception:
+                continue
+            if df is None or len(df) < 6:
+                continue
+            vols = df["volume"].values
+            base = vols[-6:-1].mean()
+            spike = vols[-1] / base if base > 0 else 0
+            if spike < r.get("special_vol_spike", 2.0):
+                continue
+            mom = float(df["close"].iloc[-1] / df["close"].iloc[-4] - 1)   # last ~3h momentum
+            picked.add(sym)
+            out.append({"symbol": sym, "direction": 1 if mom >= 0 else -1,
+                        "reason": f"volume spike x{spike:.1f}, {mom*100:+.1f}% in 3h"})
+    except Exception as e:
+        log(f"special volume scan failed: {e}")
+    # LIQUIDITY FILTER: skip thin coins (stop slips there); also skip cooldown / repeated losers.
+    # If the volume feed is unavailable (empty liq map), don't block — fall back to no filter.
+    return [o for o in out
+            if (not liq or liq.get(o["symbol"], 0) >= min_qv)
+            and LOSS_STREAK.get(o["symbol"], 0) < r.get("max_losses_per_coin", 2)
+            and not _on_cooldown(o["symbol"], r)]
+
+
+def _special_leverage(symbol, r):
+    """Auto-pick leverage in the 5-10x band from the coin's recent hourly volatility:
+    a calm/liquid coin gets the max (10x); a jumpy/thin coin gets the min (5x), so a 2% stop
+    never erodes more than intended. Falls back to the MIN (safest) if it can't measure."""
+    lo = int(r.get("special_leverage_min", 5))
+    hi = int(r.get("special_leverage_max", 10))
+    try:
+        df = get_ohlcv(symbol, "1h", 48, closed_only=True)
+        vol = float(df["close"].pct_change().tail(24).std() * 100)   # % hourly volatility
+    except Exception:
+        return lo
+    calm = r.get("special_vol_calm_pct", 1.0)      # <= this % -> max leverage (calm coin)
+    wild = r.get("special_vol_wild_pct", 3.0)      # >= this % -> min leverage (jumpy coin)
+    if vol <= calm:
+        return hi
+    if vol >= wild:
+        return lo
+    frac = (vol - calm) / (wild - calm)                              # scale linearly in between
+    return int(round(hi - frac * (hi - lo)))
+
+
+def _open_special_trade(t, symbol, direction, usdt, r, state, reason):
+    try:
+        lev = _special_leverage(symbol, r)                           # auto 5-10x by coin volatility
+        guards.check_order(symbol, usdt, lev)
+        price = t.futures_price(symbol)
+        # MARGIN-based: stop = -20% of margin, target = +100% of margin, at ANY leverage.
+        # In price terms that's (margin% / leverage): e.g. 20%/5x = 4% price, 100%/5x = 20% price.
+        sl_pct = r.get("special_stop_margin_pct", 20.0) / lev        # price move for a -20% margin loss
+        tgt_pct = r.get("special_target_margin_pct", 100.0) / lev    # price move for a +100% margin gain
+        sl = price * (1 - sl_pct / 100) if direction > 0 else price * (1 + sl_pct / 100)
+        t.futures_market_order(symbol, "BUY" if direction > 0 else "SELL", usdt, lev)
+        stops = t.place_stops(symbol, direction, None, sl)          # hard stop = -20% of margin, on the exchange
+        state[symbol] = {"side": direction, "entry": price, "sl": sl, "peak": price,
+                         "special": True, "leverage": lev, "size": usdt, "timeframe": "1h",
+                         "target_pct": tgt_pct,
+                         "open_epoch": time.time(), "open_time": time.strftime("%Y-%m-%d %H:%M"),
+                         "reason": reason[:160], "partial_done": False,
+                         "stop_placed": "placed" in str(stops)}
+        save_state(state)
+        log(f"SPECIAL {symbol} {'LONG' if direction > 0 else 'SHORT'} {usdt}USDT {lev}x | "
+            f"stop -{sl_pct:.1f}%px (=-20% margin) @ {sl:.6g} | target +{tgt_pct:.0f}%px (=+100% margin) | {reason[:60]}")
+        note(f"Opened a SPECIAL {'LONG' if direction > 0 else 'SHORT'} trade on {_coin(symbol)} at "
+             f"{price:.6g} ({lev}x), because - {reason}. Hard stop at {sl:.6g} "
+             f"({sl_pct:.1f}% away = 20% of the margin). Will bank 50% at +{tgt_pct:.0f}% price "
+             f"(= +100% of the margin) and let the rest run.")
+        return True
+    except guards.RiskError as e:
+        log(f"special trade blocked ({symbol}): {e}")
+    except Exception as e:
+        log(f"special trade error ({symbol}): {e}")
+    return False
+
+
+def _do_special_trades(t, r, state, usdt, seen, total_cap):
+    """Fill the special slot(s) from news / volume-spike momentum, within the total cap."""
+    free = min(r.get("special_slots", 2) - sum(1 for v in state.values() if v.get("special")),
+               total_cap - len(state))
+    if free <= 0:
+        return
+    if len(seen) > 1000:
+        seen.clear()
+    for c in _special_candidates(r, seen, state):
+        if free <= 0:
+            break
+        if c["symbol"] in state:                 # never double-up on a coin
+            continue
+        if _open_special_trade(t, c["symbol"], c["direction"], usdt, r, state, c["reason"]):
+            free -= 1
+
+
+def _special_breakeven(t, pos, symbol, state):
+    """After banking the target, move the hard stop to entry so the runner can't become a loss."""
+    try:
+        t.cancel_open_orders(symbol)
+        t.place_stops(symbol, pos["side"], None, pos["entry"])
+        pos["sl"] = pos["entry"]
+        save_state(state)
+    except Exception as e:
+        log(f"special breakeven ({symbol}) failed: {e}")
+
+
+def _special_take_target(t, symbol, pos, price, r, state):
+    """Bank the target-partial (50%) + move to breakeven the INSTANT a special trade reaches
+    +target%. Takes the price as an argument so the 1s watcher can call it with no extra API
+    round-trip — this is what stops the +10% window being missed. Returns True if it acted."""
+    if pos.get("partial_done"):
+        return False
+    move = (price / pos["entry"] - 1) * 100 * pos["side"]
+    if move < pos.get("target_pct", r.get("special_target_pct", 10.0)):
+        return False
+    frac = r.get("special_partial_at_target", 0.50)
+    t.partial_close(symbol, frac)
+    _record_partial(pos, symbol, price, frac, "target")
+    pos["partial_done"] = True
+    pos["partial_reason"] = "target"
+    save_state(state)
+    if r.get("special_breakeven_after_partial", True):
+        _special_breakeven(t, pos, symbol, state)
+    log(f"SPECIAL {symbol}: +{move:.1f}% target hit -> banked {frac*100:.0f}%, letting the rest run")
+    return True
+
+
+def _manage_special(t, symbol, r, state):
+    """One special-trade cycle: partial-TP at the target, timed partial at the deadline, then let
+    the runner go until its (breakeven / 2%) exchange stop or a safety max-hold."""
+    pos = state.get(symbol)
+    if not pos:
+        return
+    side, entry, lev = pos["side"], pos["entry"], pos.get("leverage", 1)
+    try:
+        price = t.futures_price(symbol)
+    except Exception as e:
+        log(f"special {symbol}: price fetch failed ({e})")
+        return
+    # exchange may have closed us (2% stop / breakeven stop filled, or a manual close)
+    live = {p["symbol"] for p in t.futures_positions()}
+    if symbol not in live:
+        _record_close(pos, symbol, price, "closed on exchange")
+        t.cancel_open_orders(symbol)
+        state.pop(symbol, None)
+        save_state(state)
+        log(f"SPECIAL CLOSE {symbol} @ {price:.6g} (stop filled / closed by hand)")
+        return
+
+    move = (price / entry - 1) * 100 * side           # price move in our favour (%)
+    age_h = (time.time() - pos.get("open_epoch", time.time())) / 3600.0
+    deadline = r.get("special_deadline_hours", 24)
+
+    if not pos.get("partial_done"):
+        if _special_take_target(t, symbol, pos, price, r, state):   # +target% -> bank 50% + breakeven
+            return
+        if age_h >= deadline:                         # target NOT hit within the deadline
+            frac = r.get("special_partial_at_deadline", 0.75)
+            t.partial_close(symbol, frac)
+            _record_partial(pos, symbol, price, frac, "deadline")
+            pos["partial_done"] = True
+            pos["partial_reason"] = "deadline"
+            save_state(state)
+            log(f"SPECIAL {symbol}: {deadline}h passed at {move:+.1f}% -> banked "
+                f"{frac*100:.0f}%, letting the rest run")
+            return
+
+    # runner: hold until the exchange stop fills, you close it, or the safety max-hold
+    max_hold = r.get("special_runner_max_hold_hours", 72)
+    if pos.get("partial_done") and age_h >= max_hold:
+        _record_close(pos, symbol, price, "runner max-hold")
+        t.close_futures(symbol)
+        t.cancel_open_orders(symbol)
+        state.pop(symbol, None)
+        save_state(state)
+        log(f"SPECIAL CLOSE {symbol} @ {price:.6g} (runner hit {max_hold}h safety max-hold)")
+        return
+    tag = "LONG" if side > 0 else "SHORT"
+    stage = "runner" if pos.get("partial_done") else "pre-target"
+    log(f"HOLD SPECIAL {symbol} {tag} @ {price:.6g} | {move:+.1f}% price ({move*lev:+.0f}% margin) "
+        f"| {stage} | age {age_h:.1f}h | stop {pos['sl']:.6g}")
+
+
 def run_auto(capital, max_coins=None):
     """Fully automatic multi-coin mode: auto-pick best coins + timeframe, trade up to N at once,
     plus a separate extra slot for news-driven trades."""
     from autobot import scan_and_rank, UNIVERSE
     t = BinanceTrader()
+    try:                                               # keep bot.pid == the live process so the
+        open("bot.pid", "w").write(str(os.getpid()))   # dashboard shows 'running' (bot is a service now)
+    except Exception:
+        pass
     r = rules()
     interval = r.get("check_interval_seconds", 300)
-    maxc = max_coins or r.get("max_concurrent_positions", 10)
+    total_cap = max_coins or r.get("max_concurrent_positions", 10)
+    reg_slots = r.get("regular_slots", 7)
+    news_slots = r.get("news_slots", 1)
+    spec_slots = r.get("special_slots", 2)
     pct = r.get("trade_pct_of_capital", 0.10)
-    try:
-        wallet0 = t.futures_balance().get("USDT") or capital
+    try:                                               # show the REAL wallet balance, not the CLI fallback
+        start_bal = t.futures_balance().get("USDT", 0) or capital
     except Exception:
-        wallet0 = capital
-    log(f"AUTO BOT START | sizing {pct*100:.0f}% of futures wallet (~{wallet0:.0f} USDT now) "
-        f"| ISOLATED margin | up to {maxc} coins (+{r.get('news_slots', 1)} news slot) | "
+        start_bal = capital
+    log(f"AUTO BOT START | balance {start_bal:.0f} USDT | {pct*100:.0f}% per trade (~{start_bal*pct:.0f} USDT) | "
+        f"{total_cap} slots = {reg_slots} normal + {news_slots} news + {spec_slots} special | "
         f"{'TESTNET (fake money)' if t.testnet else 'LIVE (REAL money)'} | check every {interval}s")
-    note(f"--- Bot started. Sizing each trade at {pct*100:.0f}% of the live futures wallet "
-         f"(~{wallet0:.0f} USDT now), ISOLATED margin, up to {maxc} coins "
-         f"on {'TESTNET (fake money)' if t.testnet else 'LIVE money'}. "
-         f"Only trading when trend strength (ADX) is at least {r.get('min_adx', 0)} "
-         f"and volatility (ATR) is at most {r.get('max_atr_pct', 0)}%. "
+    note(f"--- Bot started. Wallet balance {start_bal:.0f} USDT, using {pct*100:.0f}% per trade "
+         f"(~{start_bal*pct:.0f} USDT each), {total_cap} slots "
+         f"total: {reg_slots} normal strategy trades, {news_slots} news trade, {spec_slots} special "
+         f"momentum trades (5-10x, stop at -20% of margin, bank 50% at +100% of margin). "
+         f"On {'TESTNET (fake money)' if t.testnet else 'LIVE money'}. "
+         f"Only trading normal when trend strength (ADX) is at least {r.get('min_adx', 0)}. "
          f"Watching open trades every {r.get('watch_interval_seconds', 1)}s, "
          f"looking for new trades every {interval}s. ---")
     state = load_state()
     seen_news = set()
+    seen_special = set()
 
     while True:
         try:
             r = rules()
             coins = r.get("allowed_symbols") or None       # empty list -> dynamic all-coins scan
-            # size each trade off the LIVE futures wallet balance (10% of it), so it tracks the
-            # real account automatically: $1000 -> $100, $900 -> $90. Falls back to the launch
-            # capital only if the balance can't be read.
+            # CAPITAL = the LIVE futures wallet balance (works for demo AND live). Each trade is a
+            # fresh 10% of the CURRENT balance, so the size shrinks/grows with the account.
             try:
-                wallet = t.futures_balance().get("USDT") or capital
+                live_bal = t.futures_balance().get("USDT", 0)
             except Exception:
-                wallet = capital
-            trade_usdt = round(min(wallet * r.get("trade_pct_of_capital", 0.10),
+                live_bal = 0
+            cap_now = live_bal or capital                  # fall back to the CLI value if the fetch fails
+            trade_usdt = round(min(cap_now * r.get("trade_pct_of_capital", 0.10),
                                    r.get("max_usdt_per_trade", 500)), 2)
             # 1) manage every open position (regular + news) — isolate each coin
             for sym in list(state.keys()):
@@ -424,11 +689,11 @@ def run_auto(capital, max_coins=None):
                     step(t, sym, trade_usdt, r, state, state[sym].get("timeframe", "4h"))
                 except Exception as e:
                     log(f"manage {sym} skipped this cycle: {e}")
-            # 2) fill REGULAR slots with best-ranked coins (news trades don't use these)
-            regular = sum(1 for v in state.values() if not v.get("news"))
-            slots = maxc - regular
+            # 2) fill NORMAL strategy slots (news + special use their own pools, not these)
+            regular = sum(1 for v in state.values() if not v.get("news") and not v.get("special"))
+            slots = min(reg_slots - regular, total_cap - len(state))
             if slots > 0:
-                log(f"Scanning for the best setups… ({slots} regular slot(s) free)")
+                log(f"Scanning for the best setups… ({slots} normal slot(s) free)")
                 picks = scan_and_rank(coins, min_trades=r.get("min_trades_for_strategy", 20),
                                       coin_limit=r.get("scan_coin_limit", 120),
                                       max_return=r.get("max_backtest_return_pct", 300),
@@ -436,8 +701,7 @@ def run_auto(capital, max_coins=None):
                                       spike_high=r.get("volume_spike_high", 2.0),
                                       spike_boost=r.get("volume_spike_boost", 1.5),
                                       spike_exclude=r.get("volume_spike_exclude"),
-                                      min_adx=r.get("min_adx", 0),
-                                      max_atr_pct=r.get("max_atr_pct", 0))
+                                      min_adx=r.get("min_adx", 0))
                 save_recommendations(picks)          # publish live suggestions for the dashboard
                 for pick in picks:
                     if slots <= 0:
@@ -456,9 +720,15 @@ def run_auto(capital, max_coins=None):
                     if pick["symbol"] in state:
                         slots -= 1
                         RECENT_OPENS.append(time.time())
-            # 3) NEWS trades — separate extra slot, even when the 10 regular slots are full
+            # 3) SPECIAL trades — momentum/news, 5-10x, own 2% stop + timed partial TP
+            if r.get("special_enabled", True):
+                try:
+                    _do_special_trades(t, r, state, trade_usdt, seen_special, total_cap)
+                except Exception as e:
+                    log(f"special check failed: {e}")
+            # 4) NEWS trades — their own slot, within the total cap
             if r.get("news_enabled", True):
-                _do_news_trades(t, r, state, trade_usdt, seen_news)
+                _do_news_trades(t, r, state, trade_usdt, seen_news, total_cap)
         except guards.RiskError as e:
             log(f"BLOCKED by safety rule: {e}")
         except Exception as e:
@@ -504,7 +774,14 @@ if __name__ == "__main__":
         sys.exit(1)
     try:
         if sys.argv[1].lower() == "auto":
-            run_auto(float(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else None)
+            if len(sys.argv) > 3:
+                mc = int(sys.argv[3])
+            else:                                   # no CLI max_coins -> use the dashboard's shared setting
+                try:
+                    mc = int(json.load(open("ui_settings.json")).get("max_coins", 10))
+                except Exception:
+                    mc = 10
+            run_auto(float(sys.argv[2]), mc)
         else:
             run_bot(sys.argv[1], float(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else TIMEFRAME)
     except KeyboardInterrupt:

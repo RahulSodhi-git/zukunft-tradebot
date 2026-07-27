@@ -200,7 +200,7 @@ STRATEGIES = {
     "Bollinger Mean-Reversion": (bollinger_meanrev, "Medium"),
     "Bollinger Breakout": (bollinger_breakout, "Medium"),
     "CCI (20)": (cci_strategy, "Medium"),
-    "Parabolic SAR": (psar_strategy, "Medium"),
+    "Parabolic SAR": (psar_strategy, "Medium"),   # kept 2026-07-26 (open MIRA +$122 winner; watching)
     "Keltner Breakout": (keltner_breakout, "Medium"),
     "Donchian + ADX Breakout": (donchian_adx, "Medium"),
     # PRUNED 2026-07-20 (net-negative in live results): "VWAP Trend": (vwap_strategy, "Medium"),

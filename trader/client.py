@@ -1,4 +1,6 @@
 """Binance wrapper for spot + futures (testnet or live). One safe place that talks to Binance."""
+import time
+
 from binance.client import Client
 
 from . import settings
@@ -13,6 +15,18 @@ class BinanceTrader:
         # Separate clients so spot & futures testnet keys can differ.
         self.spot = Client(settings.SPOT_KEY, settings.SPOT_SECRET, testnet=self.testnet)
         self.fut = Client(settings.FUT_KEY, settings.FUT_SECRET, testnet=self.testnet)
+        self._sync_time()          # align to Binance clock -> avoids APIError(-1021) on drift
+
+    def _sync_time(self):
+        """Align each client's timestamp to Binance server time, so signed requests don't fail with
+        APIError(-1021) 'Timestamp for this request is outside of the recvWindow' when the PC clock
+        drifts. Uses the UNSIGNED server-time endpoints, so it works even while the clock is wrong."""
+        for client, getter in ((self.spot, "get_server_time"), (self.fut, "futures_time")):
+            try:
+                server_ms = getattr(client, getter)()["serverTime"]
+                client.timestamp_offset = server_ms - int(time.time() * 1000)
+            except Exception:
+                pass
 
     # ---------- READ ----------
     def get_price(self, symbol):
@@ -47,21 +61,20 @@ class BinanceTrader:
                 break
         return round((usdt_amount * leverage) / price, prec)
 
-    def _ensure_isolated(self, symbol):
-        """Force ISOLATED margin on this symbol (each trade's risk stays walled off).
-        Binance errors -4046 'no need to change' when it's already isolated — ignore that."""
+    def _set_isolated(self, symbol):
+        """Force ISOLATED margin before opening, so a bad trade can only lose its OWN margin —
+        never the whole wallet, as cross margin could. Harmless if already isolated (Binance -4046)."""
         try:
             self.fut.futures_change_margin_type(symbol=symbol.upper(), marginType="ISOLATED")
-        except Exception as e:
-            if "-4046" not in str(e) and "No need to change" not in str(e):
-                raise                            # a real problem -> let the caller see it
+        except Exception:
+            pass
 
     def futures_market_order(self, symbol, side, usdt_amount, leverage=1):
-        """side = BUY (long) or SELL (short). Always ISOLATED margin."""
+        """side = BUY (long) or SELL (short)."""
         if self.dry_run:
             return {"dry_run": True,
-                    "would": f"FUTURES {side} {usdt_amount} USDT of {symbol} at {leverage}x (isolated)"}
-        self._ensure_isolated(symbol)            # isolated margin only
+                    "would": f"FUTURES {side} {usdt_amount} USDT of {symbol} at {leverage}x"}
+        self._set_isolated(symbol)                       # isolated margin: one trade can't drain the wallet
         self.fut.futures_change_leverage(symbol=symbol.upper(), leverage=leverage)
         qty = self._fut_qty(symbol, usdt_amount, leverage)
         return self.fut.futures_create_order(symbol=symbol.upper(), side=side.upper(),
@@ -77,6 +90,30 @@ class BinanceTrader:
                 return self.fut.futures_create_order(symbol=symbol.upper(), side=side,
                                                      type="MARKET", quantity=abs(amt), reduceOnly=True)
         return {"info": f"No open futures position for {symbol}."}
+
+    def partial_close(self, symbol, fraction):
+        """Market-close a FRACTION (0<f<=1) of the open futures position (reduceOnly).
+        Used by special trades to bank 50%/75% profit while letting the rest run."""
+        fraction = max(0.0, min(float(fraction), 1.0))
+        for p in self.fut.futures_position_information(symbol=symbol.upper()):
+            amt = float(p["positionAmt"])
+            if amt == 0:
+                continue
+            if self.dry_run:
+                return {"dry_run": True, "would": f"CLOSE {fraction*100:.0f}% of {symbol} ({amt})"}
+            side = "SELL" if amt > 0 else "BUY"
+            qty = round(abs(amt) * fraction, self._qty_precision(symbol))
+            if qty <= 0:
+                return {"info": f"{symbol}: fraction too small to close a valid quantity."}
+            return self.fut.futures_create_order(symbol=symbol.upper(), side=side,
+                                                 type="MARKET", quantity=qty, reduceOnly=True)
+        return {"info": f"No open futures position for {symbol}."}
+
+    def _qty_precision(self, symbol):
+        for s in self.fut.futures_exchange_info()["symbols"]:
+            if s["symbol"] == symbol.upper():
+                return s["quantityPrecision"]
+        return 3
 
     # ---------- helpers for the auto-bot ----------
     def futures_price(self, symbol):

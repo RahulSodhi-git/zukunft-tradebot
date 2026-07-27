@@ -41,25 +41,28 @@ def latest_signal(fn, df):
 
 
 def auto_leverage(df, positions, rules):
-    """Pick the HIGHEST leverage (up to max_leverage) that stayed safe in the backtest —
-    no liquidation and drawdown not worse than -40%. Volatile coins get less, calm coins more."""
+    """Pick the leverage (up to max_leverage) that MAXIMISES the backtested net return.
+    Higher leverage amplifies profit, so this walks up while the backtest keeps improving and
+    never liquidates — a leverage that would have wiped the position out is never chosen."""
     cap = rules.get("max_leverage", 5)
-    lev = 1
-    for cand in (1, 2, 3, 5):
+    best_lev = 1
+    best_ret = run(df, positions, leverage=1)["return_pct"]
+    for cand in (2, 3, 5):
         if cand > cap:
             break
         r = run(df, positions, leverage=cand)
-        if not r["liquidated"] and r["max_dd"] > -40:
-            lev = cand          # keep the highest that survived safely
-    return lev
+        if not r["liquidated"] and r["return_pct"] > best_ret:   # keep the most profitable, safe leverage
+            best_lev, best_ret = cand, r["return_pct"]
+    return best_lev
 
 
-def auto_tp_sl(df, side, entry_price, rules):
-    """Stop-loss price = a FIXED wide price stop (backtested best: 20% at 1x leverage).
-    The trailing stop does the profit-taking; this SL is the rare disaster floor.
+def auto_tp_sl(df, side, entry_price, rules, leverage=1):
+    """Stop-loss price = a wide price stop that SCALES DOWN with leverage, so the money at risk
+    stays ~stop_loss_pct% of the margin at ANY leverage (20% price @1x, 4% @5x) — never a
+    liquidation-level stop. The trailing stop does the profit-taking; this SL is the disaster floor.
     side: +1 long / -1 short."""
     atr_pct = float(atr(df, 14).iloc[-1]) / entry_price * 100
-    sl_pct = rules.get("stop_loss_pct", 20.0)                          # fixed wide price stop
+    sl_pct = rules.get("stop_loss_pct", 20.0) / max(1, leverage)      # scale by leverage = constant money risk
     tp_pct = min(3.0 * atr_pct, rules["failsafe_max_take_profit_pct"])  # (unused — trailing exits)
     sl_pct, tp_pct = max(sl_pct, 0.3), max(tp_pct, 0.6)                 # never zero
     if side > 0:  # long

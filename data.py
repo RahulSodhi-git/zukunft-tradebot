@@ -46,43 +46,17 @@ def get_ohlcv(symbol="BTCUSDT", interval="1d", limit=500, closed_only=False):
     return df
 
 
-_TRADFI = None
-
-
-def tradfi_symbols():
-    """USDT 'TradFi' / EQUITY perpetuals (e.g. MSTR, INTC, AMD) — these need a signed
-    TradFi agreement and cannot be traded on the normal account (error -4411), so we
-    drop them from the tradeable universe. Cached for the life of the process."""
-    global _TRADFI
-    if _TRADFI is not None:
-        return _TRADFI
-    out = set()
-    try:
-        info = _get(FUT_HOSTS, "/fapi/v1/exchangeInfo", {})
-        for s in info.get("symbols", []):
-            if (s.get("underlyingType") == "EQUITY"
-                    or s.get("contractType") == "TRADIFI_PERPETUAL"
-                    or "TradFi" in (s.get("underlyingSubType") or [])):
-                out.add(s.get("symbol"))
-    except Exception:
-        pass
-    _TRADFI = out
-    return out
-
-
 def tradeable_universe(min_quote_volume=1_000_000, limit=0):
     """ALL USDT perpetual futures with real 24h volume, ranked most-liquid first.
-    Fully dynamic — no fixed list. limit=0 means every liquid coin; limit=N caps to top N.
-    Excludes TradFi/EQUITY perpetuals (untradeable without the TradFi agreement)."""
+    Fully dynamic — no fixed list. limit=0 means every liquid coin; limit=N caps to top N."""
     try:
         data = _get(FUT_HOSTS, "/fapi/v1/ticker/24hr", {})
     except Exception:
         return []
-    skip = tradfi_symbols()                               # drop stock/equity perpetuals
     rows = []
     for d in data:
         s = d.get("symbol", "")
-        if not s.endswith("USDT") or s in skip:
+        if not s.endswith("USDT"):
             continue
         try:
             vol = float(d["quoteVolume"])
@@ -117,6 +91,23 @@ def high_volatility_coins(n=15, min_quote_volume=5_000_000, exclude=()):
             rows.append((s, change))
     rows.sort(key=lambda x: x[1], reverse=True)
     return [s for s, _ in rows[:n]]
+
+
+def quote_volumes():
+    """24h quote (USDT) volume per USDT-perp futures symbol -> {symbol: quoteVolume}.
+    Used by the special-trade LIQUIDITY FILTER to skip thin coins where a stop would slip."""
+    out = {}
+    try:
+        for d in _get(FUT_HOSTS, "/fapi/v1/ticker/24hr", {}):
+            s = d.get("symbol", "")
+            if s.endswith("USDT"):
+                try:
+                    out[s] = float(d["quoteVolume"])
+                except (KeyError, ValueError, TypeError):
+                    continue
+    except Exception:
+        pass
+    return out
 
 
 def get_symbols(quote="USDT"):

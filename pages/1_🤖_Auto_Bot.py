@@ -1,4 +1,4 @@
-"""Vivek Trading Bot — clean live dashboard: status, open positions, auto suggestions,
+"""Auto Bot — clean live dashboard: status, open positions, auto suggestions,
 activity feed, performance. Suggestions auto-update from the bot's own scan (no button)."""
 import json
 import os
@@ -74,6 +74,22 @@ def stop_pid(pid):
             pass
 
 
+IS_SVC = os.name != "nt"   # on the VM the bot is the 'vivek-bot' systemd service; locally, a subprocess
+
+
+def bot_is_running():
+    """True if the bot is running. On the VM it's the 'vivek-bot' service (survives dashboard restarts
+    and auto-restarts on crash); locally it falls back to the pid file."""
+    if IS_SVC:
+        try:
+            out = subprocess.run(["systemctl", "is-active", "vivek-bot"],
+                                 capture_output=True, text=True).stdout.strip()
+            return out == "active"
+        except Exception:
+            pass
+    return running_pid() is not None
+
+
 # ---------- password gate ----------
 PIN = os.getenv("BOT_UI_PIN", "")
 can_trade = True
@@ -87,50 +103,36 @@ if PIN:
 else:
     st.sidebar.warning("No BOT_UI_PIN in .env — set one before using ngrok!")
 
-# ---------- controls ----------
-# Settings live in risk_rules.json on the server → SAME for every user who opens the dashboard.
-RULES_FILE = ROOT / "risk_rules.json"
-
-
-def load_rules():
-    try:
-        return json.load(open(RULES_FILE))
-    except Exception:
-        return {}
-
-
-def save_setting(key, value):
-    """Persist one setting into the shared risk_rules.json (keeps all other keys)."""
-    cfg = load_rules()
-    cfg[key] = value
-    try:
-        json.dump(cfg, open(RULES_FILE, "w"), indent=2)
-    except Exception as e:
-        st.error(f"couldn't save setting: {e}")
-
-
-_cfg = load_rules()
-saved_max = int(_cfg.get("max_concurrent_positions", 10))     # shared value, same for all users
-
-# Capital is automatic now (= live futures wallet balance, shown in the status bar below),
-# so there is no capital input here. Only the shared Max-coins setting + Start/Stop.
+# ---------- controls (settings persist to a shared file so EVERY user sees the same values) ----------
+SETTINGS = ROOT / "ui_settings.json"
+try:
+    _cfg = json.load(open(SETTINGS))
+except Exception:
+    _cfg = {}
 c2, c3, c4 = st.columns([2, 1, 1])
-max_coins = c2.slider("🪙 Max coins", 1, 10, saved_max, help="Shared setting — saved on the server, "
-                      "so every user sees the same value. Capital is the live wallet balance (auto).")
-# keep the shared file in sync the moment the slider is moved (uniform for everyone)
-if can_trade and max_coins != saved_max:
-    save_setting("max_concurrent_positions", int(max_coins))
-pid = running_pid()
-if can_trade and not pid and c3.button("▶ Start", type="primary", use_container_width=True):
-    save_setting("max_concurrent_positions", int(max_coins))   # persist before launch
-    with open(LOG, "a") as f:                                  # capital arg is a fallback; bot reads wallet live
-        p = subprocess.Popen([sys.executable, "bot.py", "auto", "1000", str(max_coins)],
+max_coins = c2.slider("🪙 Max coins", 1, 10, int(_cfg.get("max_coins", 5)))
+if int(max_coins) != _cfg.get("max_coins"):
+    try:                                    # save any change so all users stay in sync (last change wins)
+        json.dump({"max_coins": int(max_coins)}, open(SETTINGS, "w"))
+    except Exception:
+        pass
+running = bot_is_running()
+if can_trade and not running and c3.button("▶ Start", type="primary", use_container_width=True):
+    if IS_SVC:                              # start the auto-restart service (survives dashboard restarts)
+        subprocess.run(["sudo", "systemctl", "start", "vivek-bot"], capture_output=True)
+    else:                                  # local dev fallback (capital comes from live balance in-bot)
+        with open(LOG, "a") as f:
+            subprocess.Popen([sys.executable, "bot.py", "auto", "1000"],
                              cwd=str(ROOT), stdout=f, stderr=f)
-    PID.write_text(str(p.pid))
     st.rerun()
-if pid and c4.button("⏹ Stop", use_container_width=True):
-    stop_pid(pid)
-    PID.unlink(missing_ok=True)
+if running and c4.button("⏹ Stop", use_container_width=True):
+    if IS_SVC:
+        subprocess.run(["sudo", "systemctl", "stop", "vivek-bot"], capture_output=True)
+    else:
+        p = running_pid()
+        if p:
+            stop_pid(p)
+        PID.unlink(missing_ok=True)
     st.rerun()
 
 
@@ -149,7 +151,7 @@ def fnum(v):
 # ---------- live dashboard (auto-refresh) ----------
 @st.fragment(run_every=20)
 def dashboard():
-    run = running_pid()
+    run = bot_is_running()
     # ---- gather data ----
     positions, balance, testnet, err = [], None, True, None
     try:
@@ -215,22 +217,38 @@ def dashboard():
         stt = state.get(sym, {})
         sl = stt.get("sl", entry * (1 - 0.20 * side))
         strat = stt.get("strategy", "—")
-        # ---- trailing stop: peak so far, then where the trailing exit sits ----
+        lev = stt.get("leverage", 1)
         peak = stt.get("peak", entry)
         peak = max(peak, mark) if side > 0 else min(peak, mark)   # include latest tick
         peak_profit = (peak / entry - 1) * 100 * side if entry else 0
-        if peak_profit >= t_act:                                  # armed
-            tpct = t_tight if peak_profit >= t_tighten else t_norm
-            tstop = peak * (1 - tpct / 100) if side > 0 else peak * (1 + tpct / 100)
-            locked = (tstop / entry - 1) * 100 * side             # profit locked in
-            tcol = "#178a3a" if locked >= 0 else "#c0392b"
-            trail_line = (f'🔒 trailing {tpct:g}% &middot; <b>{fnum(tstop)}</b> '
-                          f'<span style="color:{tcol}">({locked:+.2f}%)</span> '
-                          f'&middot; peak {fnum(peak)} ({peak_profit:+.2f}%)')
-        else:                                                     # not armed yet
-            trail_line = (f'trailing off &middot; arms at +{t_act:g}% '
-                          f'(best so far {peak_profit:+.2f}%)')
         col = "#178a3a" if pl >= 0 else "#c0392b"
+        # ---- middle field: SPECIAL trades show target/partial; everything else shows trailing ----
+        if stt.get("special"):
+            sl_pct = abs((sl / entry - 1) * 100) if entry else 0
+            sl_txt = f'{fnum(sl)} (-{sl_pct:.0f}%)'
+            if stt.get("partial_done"):
+                banked = "50%" if stt.get("partial_reason") == "target" else "75%"
+                mid = f'target &middot; banked {banked}, runner live'
+            else:
+                mid = f'target +{stt.get("target_pct", 10):g}% &rarr; bank 50%'
+        else:
+            sl_txt = fnum(sl)
+            if peak_profit >= t_act:                              # trailing ARMED -> open lock 🔓
+                tpct = t_tight if peak_profit >= t_tighten else t_norm
+                tstop = peak * (1 - tpct / 100) if side > 0 else peak * (1 + tpct / 100)
+                locked = (tstop / entry - 1) * 100 * side         # profit locked in
+                lcol = "#178a3a" if locked >= 0 else "#c0392b"
+                mid = (f'🔓 trail {tpct:g}% @ {fnum(tstop)} &rarr; '
+                       f'<span style="color:{lcol}">{locked:+.1f}% locked</span>')
+            else:                                                 # NOT armed -> closed lock 🔒
+                mid = f'🔒 trail off (arms +{t_act:g}%)'
+        # ---- header tag by trade type ----
+        if stt.get("special"):
+            tag_html = '<span class="sub" style="margin:0;color:#7c5cff">⚡ special</span>'
+        elif stt.get("news"):
+            tag_html = '<span class="sub" style="margin:0">📰 news</span>'
+        else:
+            tag_html = f'<span class="sub" style="margin:0">{strat}</span>'
         bcol = "#178a3a" if side > 0 else "#c0392b"
         bbg = "rgba(23,138,58,.12)" if side > 0 else "rgba(192,57,43,.12)"
         arrow, txt = ("▲", "long") if side > 0 else ("▼", "short")
@@ -238,10 +256,13 @@ def dashboard():
         st.markdown(
             f'<div class="poscard"><div style="display:flex;align-items:center;gap:.5rem">'
             f'<span class="badge" style="background:{bbg};color:{bcol}">{arrow} {txt}</span>'
-            f'<span style="font-weight:500">{sym}</span><span class="sub" style="margin:0">{strat}</span>'
-            f'<span style="margin-left:auto;font-weight:500;color:{col};font-size:16px">{pl:+.1f}%</span></div>'
-            f'<div class="sub">entry {fnum(entry)} · now {fnum(mark)} · safety stop {fnum(sl)}</div>'
-            f'<div class="sub" style="margin-top:.1rem">{trail_line}</div>'
+            f'<span style="font-weight:500">{sym}</span>{tag_html}'
+            f'<span style="margin-left:auto;text-align:right;line-height:1.2">'
+            f'<span style="display:block;font-weight:500;color:{col};font-size:17px">{pl*lev:+.1f}%</span>'
+            f'<span style="display:block;color:{col};font-size:13px">{upnl:+.2f} USDT</span>'
+            f'<span class="sub" style="display:block;margin:0;font-size:11px">price {pl:+.1f}%</span></span></div>'
+            f'<div class="sub">enter {fnum(entry)} &middot; now {fnum(mark)} &middot; stoploss {sl_txt} '
+            f'&middot; {mid} &middot; peak {peak_profit:+.1f}% &middot; lev {lev}x</div>'
             f'<div class="track"><div class="eline" style="left:66.7%"></div>'
             f'<div class="dot" style="left:{posp:.0f}%;background:{col}"></div></div></div>',
             unsafe_allow_html=True)
@@ -277,7 +298,9 @@ def dashboard():
     st.markdown('<div class="h">📡 Live activity</div>', unsafe_allow_html=True)
     items = ""
     if LOG.exists():
-        for ln in reversed(LOG.read_text(errors="ignore").splitlines()[-200:]):
+        # drop the per-cycle HOLD status spam so real events (opens/closes/news) always show
+        _ev = [ln for ln in LOG.read_text(errors="ignore").splitlines() if " HOLD " not in ln]
+        for ln in reversed(_ev[-400:]):
             parts = ln.split(" ", 1)
             if len(parts) < 2:
                 continue
@@ -321,22 +344,24 @@ def dashboard():
         st.markdown('<div class="sub">No diary yet - starts filling once the bot runs.</div>',
                     unsafe_allow_html=True)
 
-    # ---- performance ----
+    # ---- performance: all-time cumulative P/L (unchanged) + a rolling last-24h chart ----
     if hist is not None and len(hist):
         st.markdown('<div class="h">📈 Performance</div>', unsafe_allow_html=True)
         pcols = st.columns(2)
-        # left: all-time cumulative P/L (unchanged)
-        pcols[0].caption(f"Cumulative P/L — all time ({hist['pnl'].sum():+.1f}%)")
-        pcols[0].line_chart(hist["pnl"].cumsum().rename("cumulative P/L %"), height=160)
-        # right: last-24h cumulative P/L
-        h24 = hist.copy()
-        h24["_ct"] = pd.to_datetime(h24["close_time"], errors="coerce")
-        h24 = h24[h24["_ct"] >= pd.Timestamp.now() - pd.Timedelta(hours=24)].sort_values("_ct")
-        pcols[1].caption(f"Cumulative P/L — last 24h ({len(h24)} trades, {h24['pnl'].sum():+.1f}%)")
-        if len(h24):
-            pcols[1].line_chart(h24["pnl"].cumsum().rename("last 24h P/L %"), height=160)
+        # left: original cumulative P/L (all time) — kept exactly as it was
+        pcols[0].caption("Cumulative P/L (all time)")
+        pcols[0].line_chart(hist["pnl"].cumsum().rename("cumulative P/L %"), height=150)
+        # right: new chart in place of the KPIs — rolling last-24h cumulative P/L
+        pcols[1].caption("Cumulative P/L (last 24 hours)")
+        _ct = pd.to_datetime(hist["close_time"], errors="coerce")
+        last24 = hist.assign(_ct=_ct).dropna(subset=["_ct"])
+        last24 = last24[last24["_ct"] >= pd.Timestamp.now() - pd.Timedelta(hours=24)]   # rolling window
+        if len(last24):
+            pcols[1].line_chart(last24.set_index("_ct")["pnl"].cumsum().rename("cumulative P/L %"),
+                                height=150)
         else:
-            pcols[1].info("No trades closed in the last 24 hours yet.")
+            pcols[1].markdown('<div class="sub">No trades closed in the last 24 hours yet — '
+                              'rolls forward every 24h.</div>', unsafe_allow_html=True)
 
     # ---- trade history (simple, real prices) ----
     if hist is not None and len(hist):
@@ -381,8 +406,10 @@ def dashboard():
                 mv = overall_win
             tgt = entry * (1 + (mv if islong else -mv) / 100) if pd.notna(entry) else None
             pnl = None if pd.isna(r["pnl_%"]) else float(r["pnl_%"])
+            pu = r.get("pnl_usdt")                      # REAL $ from the actual trade size (fraction-aware)
+            pu = None if pu is None or pd.isna(pu) else float(pu)
             pcol = "#178a3a" if (pnl or 0) >= 0 else "#c0392b"
-            usd = "" if pnl is None else (f"≈ +${pnl:.1f}" if pnl >= 0 else f"≈ −${abs(pnl):.1f}")
+            usd = "" if pu is None else (f"+${pu:.1f}" if pu >= 0 else f"−${abs(pu):.1f}")
             res = "—" if pnl is None else f"{pnl:+.1f}%"
             rows += (
                 f'<tr><td class="rsub">{fmt_when(r["open_time"])}</td>'

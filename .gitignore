@@ -10,3 +10,4 @@ bot.log
 trade_history.csv
 recommendations.json
 activity.log
+ui_settings.json
