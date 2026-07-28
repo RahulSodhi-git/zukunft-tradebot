@@ -344,24 +344,12 @@ def dashboard():
         st.markdown('<div class="sub">No diary yet - starts filling once the bot runs.</div>',
                     unsafe_allow_html=True)
 
-    # ---- performance: all-time cumulative P/L (unchanged) + a rolling last-24h chart ----
+    # ---- performance charts moved to the dedicated "Analysis" page ----
     if hist is not None and len(hist):
         st.markdown('<div class="h">📈 Performance</div>', unsafe_allow_html=True)
-        pcols = st.columns(2)
-        # left: original cumulative P/L (all time) — kept exactly as it was
-        pcols[0].caption("Cumulative P/L (all time)")
-        pcols[0].line_chart(hist["pnl"].cumsum().rename("cumulative P/L %"), height=150)
-        # right: new chart in place of the KPIs — rolling last-24h cumulative P/L
-        pcols[1].caption("Cumulative P/L (last 24 hours)")
-        _ct = pd.to_datetime(hist["close_time"], errors="coerce")
-        last24 = hist.assign(_ct=_ct).dropna(subset=["_ct"])
-        last24 = last24[last24["_ct"] >= pd.Timestamp.now() - pd.Timedelta(hours=24)]   # rolling window
-        if len(last24):
-            pcols[1].line_chart(last24.set_index("_ct")["pnl"].cumsum().rename("cumulative P/L %"),
-                                height=150)
-        else:
-            pcols[1].markdown('<div class="sub">No trades closed in the last 24 hours yet — '
-                              'rolls forward every 24h.</div>', unsafe_allow_html=True)
+        st.markdown('<div class="sub">Full performance — daily results, cumulative P/L in $ and %, '
+                    'and strategy breakdown — is on the <b>📊 Analysis</b> page in the sidebar.</div>',
+                    unsafe_allow_html=True)
 
     # ---- trade history (simple, real prices) ----
     if hist is not None and len(hist):
