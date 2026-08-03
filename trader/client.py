@@ -183,6 +183,20 @@ class BinanceTrader:
             pass
         return out
 
+    def realized_pnl(self, symbol, start_ms):
+        """The ACTUAL realized profit/loss (USDT) for ONE symbol since start_ms, straight from the
+        exchange (sum of REALIZED_PNL income events). This is the true $ result of the trade — the
+        bot never computes it itself. Returns None if the exchange can't be reached."""
+        try:
+            tot = 0.0
+            batch = self.fut.futures_income_history(symbol=symbol.upper(), incomeType="REALIZED_PNL",
+                                                    startTime=int(start_ms), limit=1000)
+            for x in batch:
+                tot += float(x.get("income", 0) or 0)
+            return round(tot, 4)
+        except Exception:
+            return None
+
     # ---------- helpers for the auto-bot ----------
     def futures_price(self, symbol):
         sym = symbol.upper()

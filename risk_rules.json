@@ -24,10 +24,17 @@
   "watch_interval_seconds": 1,
 
   "trade_pct_of_capital": 0.10,
+  "min_trade_usdt": 5.0,
   "max_concurrent_positions": 10,
-  "regular_slots": 8,
+  "regular_slots": 7,
   "max_trades_per_batch": 3,
   "open_batch_window_min": 30,
+
+  "exclude_symbols": [
+    "BTC", "ETH", "BNB", "SOL", "XRP", "BCH", "LTC", "ADA", "TRX", "DOGE", "TON", "DOT",
+    "XAU", "XAG", "XPT", "XPD", "XAT",
+    "NVDA", "GOOGL", "MSTR", "TSLA", "AAPL", "META", "AMZN", "MSFT", "SOXL", "COIN"
+  ],
 
   "news_enabled": false,
   "news_slots": 0,
@@ -37,7 +44,7 @@
   "news_min_sentiment": 1,
 
   "special_enabled": true,
-  "special_slots": 2,
+  "special_slots": 3,
   "special_leverage_min": 5,
   "special_leverage_max": 10,
   "special_vol_calm_pct": 1.0,

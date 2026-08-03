@@ -6,7 +6,7 @@ HIST_FILE = os.path.join(os.path.dirname(__file__), "trade_history.csv")
 
 COLUMNS = ["open_time", "close_time", "coin", "side", "type", "strategy", "timeframe",
            "leverage", "confirmations", "expected_return_%", "entry", "exit",
-           "price_move_%", "pnl_%", "pnl_usdt", "exit_reason"]
+           "margin_usdt", "price_move_%", "pnl_%", "pnl_usdt", "exit_reason"]
 
 
 def _ensure_schema():

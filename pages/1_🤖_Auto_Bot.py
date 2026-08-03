@@ -16,6 +16,23 @@ load_dotenv(ROOT / ".env")
 PID, LOG, STATE, HIST, RECS, DIARY = (ROOT / f for f in
                                       ("bot.pid", "bot.log", "bot_state.json", "trade_history.csv",
                                        "recommendations.json", "activity.log"))
+CLOSE_REQ = ROOT / "close_requests.json"     # ✕ button queue -> the bot force-closes these coins
+
+
+def request_close(sym):
+    """Queue a manual close for the bot to action within ~1s (the bot owns state, so it does the
+    actual close — the dashboard just drops the symbol in the queue)."""
+    try:
+        cur = json.load(open(CLOSE_REQ)) if CLOSE_REQ.exists() else []
+    except Exception:
+        cur = []
+    if sym not in cur:
+        cur.append(sym)
+    try:
+        json.dump(cur, open(CLOSE_REQ, "w"))
+        return True
+    except Exception:
+        return False
 
 st.set_page_config(page_title="Vivek Trading Bot", page_icon="🤖", layout="wide")
 st.markdown("""<style>
@@ -259,7 +276,7 @@ def dashboard():
         bbg = "rgba(23,138,58,.12)" if side > 0 else "rgba(192,57,43,.12)"
         arrow, txt = ("▲", "long") if side > 0 else ("▼", "short")
         posp = max(0, min(100, (pl + 20) / 30 * 100))
-        st.markdown(
+        card_html = (
             f'<div class="poscard"><div style="display:flex;align-items:center;gap:.5rem">'
             f'<span class="badge" style="background:{bbg};color:{bcol}">{arrow} {txt}</span>'
             f'<span style="font-weight:500">{sym}</span>{tag_html}'
@@ -270,8 +287,14 @@ def dashboard():
             f'<div class="sub">enter {fnum(entry)} &middot; now {fnum(mark)} &middot; stoploss {sl_txt} '
             f'&middot; {mid} &middot; peak {peak_profit:+.1f}% &middot; lev {lev}x</div>'
             f'<div class="track"><div class="eline" style="left:66.7%"></div>'
-            f'<div class="dot" style="left:{posp:.0f}%;background:{col}"></div></div></div>',
-            unsafe_allow_html=True)
+            f'<div class="dot" style="left:{posp:.0f}%;background:{col}"></div></div></div>')
+        ccol, xcol = st.columns([18, 1])
+        ccol.markdown(card_html, unsafe_allow_html=True)
+        # ✕ close button — only when trading is unlocked; queues the coin for the bot to close (~1s)
+        if can_trade and xcol.button("✕", key=f"close_{sym}", help=f"Close {sym} now"):
+            if request_close(sym):
+                st.toast(f"Closing {sym}… the bot will shut it within a second.")
+            st.rerun()
 
     # ---- auto suggestions ----
     st.markdown('<div class="h">🏆 Best coins right now <span class="sub">(auto — from the bot\'s live scan)</span></div>',
@@ -356,28 +379,56 @@ def dashboard():
                 'strategy breakdown, all read straight from the exchange — is on the <b>📊 Analysis</b> '
                 'page in the sidebar.</div>', unsafe_allow_html=True)
 
-    # ---- recent closed trades — read from the EXCHANGE (Fix #6) ----
-    st.markdown('<div class="h">📒 Recent closed trades <span class="sub">(from the exchange)</span></div>',
+    # ---- recent closed trades — ACTUAL exchange $ P&L + margin used + % on margin ----
+    st.markdown('<div class="h">📒 Recent closed trades <span class="sub">(actual $ from the exchange)</span></div>',
                 unsafe_allow_html=True)
-    if realized:
+    closed = []
+    if HIST.exists():
+        try:
+            _hc = pd.read_csv(HIST)
+            _hc = _hc[_hc["close_time"].astype(str).str.len() > 0].sort_values("close_time").tail(30)
+            closed = list(_hc.iloc[::-1].to_dict("records"))
+        except Exception:
+            closed = []
+
+    def _num(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+
+    if closed:
         rows = ""
-        for x in sorted(realized, key=lambda z: z["time"], reverse=True)[:30]:
-            coin = str(x["symbol"]).replace("USDT", "")
-            strat = meta.get(x["symbol"], "")
-            amt = x["amount"]
-            pcol = "#178a3a" if amt >= 0 else "#c0392b"
-            when = pd.to_datetime(x["time"], unit="ms").strftime("%b %d, %H:%M")
-            usd = f"+${amt:.2f}" if amt >= 0 else f"−${abs(amt):.2f}"
+        for rr in closed:
+            coin = str(rr.get("coin", "")).replace("USDT", "")
+            typ = str(rr.get("type", "") or "")
+            strat = str(rr.get("strategy", "") or "")
+            tag = "⚡ special" if typ == "special" else (strat or typ)
+            when = str(rr.get("close_time", ""))
+            margin, pnl, pct = _num(rr.get("margin_usdt")), _num(rr.get("pnl_usdt")), _num(rr.get("pnl_%"))
+            margin_txt = f"${margin:,.0f}" if margin else "—"
+            if pnl is None:
+                pcol, usd = "#667085", "—"
+            else:
+                pcol = "#178a3a" if pnl >= 0 else "#c0392b"
+                usd = f"+${pnl:.2f}" if pnl >= 0 else f"−${abs(pnl):.2f}"
+            if pct is None:
+                ccol, pct_txt = "#667085", "—"
+            else:
+                ccol = "#178a3a" if pct >= 0 else "#c0392b"
+                pct_txt = f"{pct:+.1f}%"
             rows += (f'<tr><td class="rsub">{when}</td><td style="font-weight:500">{coin}</td>'
-                     f'<td class="rsub">{strat}</td>'
+                     f'<td class="rsub">{tag}</td><td>{margin_txt}</td>'
+                     f'<td style="color:{ccol};font-weight:500">{pct_txt}</td>'
                      f'<td style="color:{pcol};font-weight:500">{usd}</td></tr>')
         st.markdown('<div class="hwrap"><table class="htbl"><thead><tr>'
-                    '<th>When</th><th>Coin</th><th>Strategy</th><th>Realized P/L</th>'
+                    '<th>When</th><th>Coin</th><th>Type</th><th>Margin used</th>'
+                    '<th>% on margin</th><th>P/L $ (exchange)</th>'
                     f'</tr></thead><tbody>{rows}</tbody></table></div>', unsafe_allow_html=True)
-        st.caption("Realized profit/loss straight from Binance (excludes fees/funding — the Analysis page "
-                   "includes those). Strategy names come from the bot's action log.")
+        st.caption("P/L $ is the ACTUAL realized profit/loss from Binance for that trade; % is on the margin "
+                   "used (the trade size). Trades closed before this update may show — for margin/%.")
     else:
-        st.markdown('<div class="sub">No closed trades on the exchange yet.</div>', unsafe_allow_html=True)
+        st.markdown('<div class="sub">No closed trades yet.</div>', unsafe_allow_html=True)
 
     if err:
         st.caption(f"(live account data unavailable — check .env keys: {err})")
