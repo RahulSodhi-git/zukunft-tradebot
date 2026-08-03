@@ -32,13 +32,19 @@ if not income:
 inc = pd.DataFrame(income)
 inc["dt"] = pd.to_datetime(inc["time"], unit="ms")
 inc["date"] = inc["dt"].dt.date
+# TRADING income only — exclude deposits/withdrawals (TRANSFER), which aren't profit/loss
+TRADING = ["REALIZED_PNL", "COMMISSION", "FUNDING_FEE"]
+inc = inc[inc["type"].isin(TRADING)].copy()
+if inc.empty:
+    st.info("No trading income on the exchange yet in the last 30 days.")
+    st.stop()
 
 
 def _color(col):
     return ["color:#178a3a;font-weight:600" if v >= 0 else "color:#c0392b;font-weight:600" for v in col]
 
 
-# ===== daily $ change = every income event that day (realized pnl + fees + funding) =====
+# ===== daily $ change = realized pnl + fees + funding that day (transfers excluded) =====
 daily = inc.groupby("date")["amount"].sum().reset_index().sort_values("date")
 total = daily["amount"].sum()
 C0 = (wallet - total) if wallet is not None else 0.0     # capital at the start of the window
