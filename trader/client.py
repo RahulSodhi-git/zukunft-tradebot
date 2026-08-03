@@ -115,6 +115,67 @@ class BinanceTrader:
                 return s["quantityPrecision"]
         return 3
 
+    def _percent_price_bounds(self, symbol):
+        """(multiplierUp, multiplierDown) from the PERCENT_PRICE filter — the most aggressive
+        LIMIT price the exchange will accept (used to force-close thin coins that reject markets)."""
+        for s in self.fut.futures_exchange_info()["symbols"]:
+            if s["symbol"] == symbol.upper():
+                for f in s.get("filters", []):
+                    if f.get("filterType") == "PERCENT_PRICE":
+                        return float(f.get("multiplierUp", 1.05)), float(f.get("multiplierDown", 0.95))
+        return 1.05, 0.95
+
+    def is_flat(self, symbol):
+        """True if there is NO open position for this symbol on the exchange (source of truth)."""
+        try:
+            return not any(float(p["positionAmt"]) != 0
+                           for p in self.fut.futures_position_information(symbol=symbol.upper()))
+        except Exception:
+            return False
+
+    def force_close(self, symbol):
+        """Close the WHOLE position and return True only if it's actually flat afterwards.
+        Market reduceOnly first; if the exchange rejects it (thin-coin PERCENT_PRICE / -4131),
+        retry with a reduce-only LIMIT at the aggressive edge of the allowed price band."""
+        sym = symbol.upper()
+        pos = [p for p in self.fut.futures_position_information(symbol=sym)
+               if float(p["positionAmt"]) != 0]
+        if not pos:
+            return True                                    # already flat
+        if self.dry_run:
+            return True
+        amt = float(pos[0]["positionAmt"])
+        side = "SELL" if amt > 0 else "BUY"
+        qty = round(abs(amt), self._qty_precision(sym))
+        try:
+            self.fut.futures_create_order(symbol=sym, side=side, type="MARKET",
+                                          quantity=qty, reduceOnly=True)
+        except Exception:                                  # thin coin rejected the market order
+            try:
+                mark = float(self.fut.futures_mark_price(symbol=sym)["markPrice"])
+                up, dn = self._percent_price_bounds(sym)
+                px = round(mark * (up if side == "BUY" else dn), self._price_precision(sym))
+                self.fut.futures_create_order(symbol=sym, side=side, type="LIMIT", timeInForce="GTC",
+                                              quantity=qty, price=px, reduceOnly=True)
+            except Exception:
+                pass
+        time.sleep(1)
+        return self.is_flat(sym)
+
+    # ---------- exchange-sourced history / P&L (the bot never computes these itself) ----------
+    def income_history(self, days=30):
+        """ALL futures income events straight from the EXCHANGE (realized pnl + commission +
+        funding) — the real account changes. Returns [{type, symbol, amount, time}] newest last."""
+        start = int((time.time() - days * 86400) * 1000)
+        out = []
+        try:
+            for x in self.fut.futures_income(startTime=start, limit=1000):
+                out.append({"type": x.get("incomeType", ""), "symbol": x.get("symbol", ""),
+                            "amount": float(x.get("income", 0) or 0), "time": int(x.get("time", 0))})
+        except Exception:
+            pass
+        return out
+
     # ---------- helpers for the auto-bot ----------
     def futures_price(self, symbol):
         sym = symbol.upper()

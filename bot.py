@@ -28,9 +28,23 @@ from trader import guards
 STATE_FILE = "bot_state.json"
 TIMEFRAME = "1h"
 HISTORY = 500
-LOSS_STREAK = {}   # coin -> consecutive losing trades (for the "stop after N losses" rule)
-LAST_CLOSE = {}    # coin -> (epoch_closed, timeframe) for the re-entry cooldown
+LOSS_TIMES = {}    # coin -> [epoch of each losing close]; N losses within loss_ban_hours -> banned
+LAST_CLOSE = {}    # coin -> (epoch_closed, timeframe) for the short re-entry cooldown
 RECENT_OPENS = []  # timestamps of recent opens (spreads new trades out over time)
+
+
+def _coin_banned(symbol, r):
+    """Fix #2: if a coin has had `losses_before_ban` losing trades within the last
+    `loss_ban_hours`, block ALL trades on it (normal AND special) until they age out."""
+    n = int(r.get("losses_before_ban", 2))
+    window = float(r.get("loss_ban_hours", 24)) * 3600
+    times = [x for x in LOSS_TIMES.get(symbol, []) if time.time() - x < window]
+    LOSS_TIMES[symbol] = times                     # prune old losses
+    return len(times) >= n
+
+
+def _record_loss(symbol):
+    LOSS_TIMES.setdefault(symbol, []).append(time.time())
 
 
 def _can_open_now(r):
@@ -107,33 +121,26 @@ def _coin(sym):
 
 
 def _record_close(pos, symbol, exit_price, reason):
-    """Write a full row to trade_history.csv when a trade closes."""
+    """Fix #6: the bot NO LONGER computes or logs P&L — it only records WHAT it did
+    (coin, side, type, strategy, times). The real profit/loss is read from the EXCHANGE on
+    the Analysis page. It checks win/loss INTERNALLY (entry vs exit) only to feed the loss-ban."""
     try:
-        from history import record
         entry, side, lev = pos["entry"], pos["side"], pos.get("leverage", 1)
-        move = (exit_price / entry - 1) * 100 * side
-        pnl = round(move * lev, 2)
-        LOSS_STREAK[symbol] = (LOSS_STREAK.get(symbol, 0) + 1) if pnl < 0 else 0   # win resets
-        LAST_CLOSE[symbol] = (time.time(), pos.get("timeframe", "4h"))             # start re-entry cooldown
-        why = {"trailing-stop": "the trailing stop locked in the move",
-               "signal-flip": "the strategy changed its mind and now says the opposite",
-               "closed on exchange": "the position disappeared from the exchange "
-                                     "(stop-loss filled, or it was closed by hand)"}.get(reason, reason)
-        outcome = "PROFIT" if pnl >= 0 else "LOSS"
-        note(f"Closed {_coin(symbol)} ({'long' if side > 0 else 'short'}) at {exit_price:.6g} - "
-             f"{outcome} of {pnl:+.2f}%. Reason: {why}.")
-        record({
+        if (exit_price / entry - 1) * side * lev < 0:     # internal only: a loss feeds the 24h ban
+            _record_loss(symbol)
+        LAST_CLOSE[symbol] = (time.time(), pos.get("timeframe", "4h"))   # short re-entry cooldown
+        note(f"Closed {_coin(symbol)} ({'long' if side > 0 else 'short'}) at {exit_price:.6g}. "
+             f"Reason: {reason}. (Real P&L is on the Analysis page, straight from the exchange.)")
+        from history import record
+        record({                                          # METADATA only — no pnl columns
             "open_time": pos.get("open_time", ""),
             "close_time": time.strftime("%Y-%m-%d %H:%M"),
             "coin": symbol, "side": "LONG" if side > 0 else "SHORT",
             "type": "special" if pos.get("special") else ("news" if pos.get("news") else "strategy"),
             "strategy": pos.get("strategy") or ("special" if pos.get("special") else "news"),
-            "timeframe": pos.get("timeframe", ""),
-            "leverage": lev, "confirmations": pos.get("confirmations", ""),
-            "expected_return_%": pos.get("expected_return", ""),
+            "timeframe": pos.get("timeframe", ""), "leverage": lev,
+            "confirmations": pos.get("confirmations", ""),
             "entry": round(entry, 6), "exit": round(exit_price, 6),
-            "price_move_%": round(move, 2), "pnl_%": pnl,
-            "pnl_usdt": round(pos.get("size", 100) * pnl / 100, 2),   # REAL $ = margin x margin%
             "exit_reason": reason,
         })
     except Exception as e:
@@ -157,6 +164,21 @@ def _trail_level(pos, price, r):
         stop = (max(pos["sl"], peak * (1 - trail / 100)) if side > 0
                 else min(pos["sl"], peak * (1 + trail / 100)))
     return stop, armed, peak
+
+
+def _safe_close(t, symbol, pos, reason, price, state):
+    """Fix #1: CLOSE FIRST, verify the exchange is really flat, and ONLY THEN record + drop it.
+    If the close is rejected (thin coin), the position is KEPT and retried next cycle — never
+    logged as a phantom 'closed' trade. Returns True only if actually closed."""
+    if t.force_close(symbol):                        # market, with a limit fallback for thin coins
+        t.cancel_open_orders(symbol)
+        _record_close(pos, symbol, price, reason)    # record ONLY after the exchange confirms flat
+        state.pop(symbol, None)
+        save_state(state)
+        log(f"CLOSE {symbol} @ {price:.6g}  ({reason})")
+        return True
+    log(f"{symbol}: close FAILED ({reason}) - position kept, will retry (thin/illiquid)")
+    return False
 
 
 def watch_positions(t, r, state):
@@ -185,12 +207,7 @@ def watch_positions(t, r, state):
             side = pos["side"]
             # only the TRAILING exit here - the 20% hard stop is a real order on the exchange
             if armed and (price <= stop if side > 0 else price >= stop):
-                _record_close(pos, sym, price, "trailing-stop")
-                t.close_futures(sym)
-                t.cancel_open_orders(sym)
-                state.pop(sym, None)
-                save_state(state)
-                log(f"CLOSE {sym} @ {price:.6g}  (trailing-stop, 1s watch)")
+                _safe_close(t, sym, pos, "trailing-stop", price, state)   # Fix #1: close then log
             elif peak != old_peak:
                 save_state(state)                # remember the new high water mark
         except Exception as e:
@@ -239,12 +256,7 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
             save_state(state)
         reason = "trailing-stop" if hit else ("signal-flip" if flipped else None)
         if reason:
-            _record_close(pos, symbol, price, reason)
-            t.close_futures(symbol)
-            t.cancel_open_orders(symbol)
-            state.pop(symbol, None)
-            save_state(state)
-            log(f"CLOSE {symbol} @ {price:.4f}  ({reason})")
+            _safe_close(t, symbol, pos, reason, price, state)   # Fix #1: close & verify, then log
         else:
             tag = "LONG" if side > 0 else "SHORT"
             pl = (price / pos["entry"] - 1) * 100 * side
@@ -252,9 +264,11 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 f"| peak {peak:.4f} | P/L {pl:+.1f}% | {pos.get('strategy', 'news')}")
 
     else:  # ---- flat: look for a new trade ----
-        if LOSS_STREAK.get(symbol, 0) >= r.get("max_losses_per_coin", 2):
-            log(f"{symbol}: blocked - {LOSS_STREAK[symbol]} losses in a row, not trading it again")
-            note(f"Skipped {_coin(symbol)} - it already lost {LOSS_STREAK[symbol]} times in a row.")
+        if _coin_banned(symbol, r):                    # Fix #2: 2 losses in 24h -> banned 24h
+            log(f"{symbol}: BANNED - {r.get('losses_before_ban', 2)} losses within "
+                f"{r.get('loss_ban_hours', 24)}h -> no trading it")
+            note(f"Skipped {_coin(symbol)} - it lost {r.get('losses_before_ban', 2)} times recently, "
+                 f"so no trades on it for {r.get('loss_ban_hours', 24)} hours.")
             return
         if _on_cooldown(symbol, r):
             log(f"{symbol}: re-entry cooldown active (recently closed) -> skip")
@@ -371,8 +385,8 @@ def _do_news_trades(t, r, state, usdt, seen, total_cap):
         seen.add(ns["id"])
         if ns["symbol"] in state:            # already trading this coin
             continue
-        if LOSS_STREAK.get(ns["symbol"], 0) >= r.get("max_losses_per_coin", 2):
-            continue                         # blocked after repeated losses
+        if _coin_banned(ns["symbol"], r):
+            continue                         # banned after repeated losses
         if _on_cooldown(ns["symbol"], r):
             continue                         # re-entry cooldown active
         if _open_news_trade(t, ns["symbol"], ns["direction"], usdt, r, state, ns["headline"]):
@@ -471,8 +485,8 @@ def _special_candidates(r, seen, state):
     # LIQUIDITY FILTER: skip thin coins (stop slips there); also skip cooldown / repeated losers.
     # If the volume feed is unavailable (empty liq map), don't block — fall back to no filter.
     return [o for o in out
-            if (not liq or liq.get(o["symbol"], 0) >= min_qv)
-            and LOSS_STREAK.get(o["symbol"], 0) < r.get("max_losses_per_coin", 2)
+            if liq.get(o["symbol"], 0) >= min_qv        # Fix #3: require >= 50M 24h volume (no bypass)
+            and not _coin_banned(o["symbol"], r)         # Fix #2: 2 losses in 24h -> banned
             and not _on_cooldown(o["symbol"], r)]
 
 
@@ -622,17 +636,35 @@ def _manage_special(t, symbol, r, state):
     # runner: hold until the exchange stop fills, you close it, or the safety max-hold
     max_hold = r.get("special_runner_max_hold_hours", 72)
     if pos.get("partial_done") and age_h >= max_hold:
-        _record_close(pos, symbol, price, "runner max-hold")
-        t.close_futures(symbol)
-        t.cancel_open_orders(symbol)
-        state.pop(symbol, None)
-        save_state(state)
-        log(f"SPECIAL CLOSE {symbol} @ {price:.6g} (runner hit {max_hold}h safety max-hold)")
+        _safe_close(t, symbol, pos, "runner max-hold", price, state)   # Fix #1: close & verify
         return
     tag = "LONG" if side > 0 else "SHORT"
     stage = "runner" if pos.get("partial_done") else "pre-target"
     log(f"HOLD SPECIAL {symbol} {tag} @ {price:.6g} | {move:+.1f}% price ({move*lev:+.0f}% margin) "
         f"| {stage} | age {age_h:.1f}h | stop {pos['sl']:.6g}")
+
+
+def _orphan_sweep(t, state):
+    """Fix #4: any position OPEN on the exchange that the bot is NOT tracking (e.g. a close that
+    failed earlier and orphaned it) gets FORCE-CLOSED. Keeps the account == the bot's state."""
+    try:
+        live = t.futures_positions()
+    except Exception:
+        return
+    for p in live:
+        sym = p["symbol"]
+        if sym in state:
+            continue                                   # tracked -> managed normally
+        try:
+            if t.force_close(sym):
+                t.cancel_open_orders(sym)
+                log(f"ORPHAN SWEEP: force-closed untracked position {sym}")
+                note(f"Force-closed {_coin(sym)} - it was open on the exchange but the bot "
+                     f"wasn't tracking it (orphaned). Cleaned up.")
+            else:
+                log(f"ORPHAN SWEEP: {sym} would not close (thin) - will retry")
+        except Exception as e:
+            log(f"orphan sweep {sym} failed: {e}")
 
 
 def run_auto(capital, max_coins=None):
@@ -683,13 +715,14 @@ def run_auto(capital, max_coins=None):
             cap_now = live_bal or capital                  # fall back to the CLI value if the fetch fails
             trade_usdt = round(min(cap_now * r.get("trade_pct_of_capital", 0.10),
                                    r.get("max_usdt_per_trade", 500)), 2)
-            # 1) manage every open position (regular + news) — isolate each coin
+            # 1) manage every open position (regular + special) — isolate each coin
             for sym in list(state.keys()):
                 try:
                     step(t, sym, trade_usdt, r, state, state[sym].get("timeframe", "4h"))
                 except Exception as e:
                     log(f"manage {sym} skipped this cycle: {e}")
-            # 2) fill NORMAL strategy slots (news + special use their own pools, not these)
+            _orphan_sweep(t, state)                 # Fix #4: close exchange positions the bot isn't tracking
+            # 2) fill NORMAL strategy slots (special uses its own pool, not these)
             regular = sum(1 for v in state.values() if not v.get("news") and not v.get("special"))
             slots = min(reg_slots - regular, total_cap - len(state))
             if slots > 0:
