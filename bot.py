@@ -15,7 +15,7 @@ import time
 
 import numpy as np
 
-from data import get_ohlcv
+from data import get_ohlcv, crypto_perp_symbols
 from indicators import adx
 from strategies import STRATEGIES
 from signals import pick_best_strategy, latest_signal, auto_tp_sl, auto_leverage, higher_tf_trend
@@ -350,6 +350,10 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
         if _excluded(symbol, r):                       # do-not-trade list (majors / metals / stocks)
             log(f"{symbol}: on the exclude list (major/metal/tokenized-stock) -> skip")
             return
+        cps = crypto_perp_symbols()                    # backstop: only genuine crypto perps
+        if cps and symbol not in cps:
+            log(f"{symbol}: not a crypto perp (tokenized stock / metal / index / unlisted) -> skip")
+            return
         if _coin_banned(symbol, r):                    # Fix #2: 2 losses in 24h -> banned 24h
             log(f"{symbol}: BANNED - {r.get('losses_before_ban', 2)} losses within "
                 f"{r.get('loss_ban_hours', 24)}h -> no trading it")
@@ -571,8 +575,10 @@ def _special_candidates(r, seen, state):
         log(f"special volume scan failed: {e}")
     # LIQUIDITY FILTER: skip thin coins (stop slips there); also skip cooldown / repeated losers.
     # If the volume feed is unavailable (empty liq map), don't block — fall back to no filter.
+    cps = crypto_perp_symbols()                          # only genuine crypto perps (no TradFi/metals)
     return [o for o in out
             if liq.get(o["symbol"], 0) >= min_qv        # Fix #3: require >= 50M 24h volume (no bypass)
+            and (not cps or o["symbol"] in cps)          # drop tokenized stocks / metals / indices
             and not _excluded(o["symbol"], r)            # do-not-trade list (majors / metals / stocks)
             and not _coin_banned(o["symbol"], r)         # Fix #2: 2 losses in 24h -> banned
             and not _on_cooldown(o["symbol"], r)]

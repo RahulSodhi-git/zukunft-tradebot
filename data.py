@@ -4,11 +4,42 @@ Spot uses data-api.binance.vision (works from US/cloud). Futures uses fapi
 (needed for futures-only coins like LABUSDT). Futures is geo-blocked from US
 cloud hosts, so those coins load only when the app runs from a non-US location.
 """
+import time as _time
+
 import requests
 import pandas as pd
 
 SPOT_HOSTS = ["https://data-api.binance.vision", "https://api.binance.com"]
 FUT_HOSTS = ["https://fapi.binance.com"]
+
+# Only these underlying types are REAL crypto perps. Everything else Binance lists on futures —
+# EQUITY / HK_EQUITY (tokenized stocks), COMMODITY (gold/silver/etc.), INDEX — is a "TradFi perp"
+# that needs a signed agreement and rejects the bot's orders (-4411), so we never trade them.
+_CRYPTO_UNDERLYING = {"COIN", "PREMARKET"}
+_CRYPTO_PERPS = {"syms": set(), "ts": 0.0}
+
+
+def crypto_perp_symbols(ttl=3600):
+    """The set of USDT-margined perps that are genuine crypto (contractType PERPETUAL, underlyingType
+    COIN/PREMARKET, TRADING). Used to drop tokenized stocks, metals and indices from every scan BEFORE
+    the bot ever tries to open them — so they stop flooding the log with -4411 / -1121. Cached ~1h.
+    Returns an empty set if the fetch fails (callers then skip the filter rather than block everything)."""
+    now = _time.time()
+    if _CRYPTO_PERPS["syms"] and now - _CRYPTO_PERPS["ts"] < ttl:
+        return _CRYPTO_PERPS["syms"]
+    try:
+        info = _get(FUT_HOSTS, "/fapi/v1/exchangeInfo", {})
+        ok = {s["symbol"] for s in info.get("symbols", [])
+              if s.get("contractType") == "PERPETUAL"
+              and s.get("underlyingType") in _CRYPTO_UNDERLYING
+              and s.get("quoteAsset") == "USDT"
+              and s.get("status") == "TRADING"}
+        if ok:                                  # only cache a real result; keep old set on a bad fetch
+            _CRYPTO_PERPS["syms"] = ok
+            _CRYPTO_PERPS["ts"] = now
+    except Exception:
+        pass
+    return _CRYPTO_PERPS["syms"]
 
 
 def _get(hosts, path, params):
@@ -53,10 +84,13 @@ def tradeable_universe(min_quote_volume=1_000_000, limit=0):
         data = _get(FUT_HOSTS, "/fapi/v1/ticker/24hr", {})
     except Exception:
         return []
+    crypto = crypto_perp_symbols()                       # allowlist of genuine crypto perps
     rows = []
     for d in data:
         s = d.get("symbol", "")
         if not s.endswith("USDT"):
+            continue
+        if crypto and s not in crypto:                   # drop tokenized stocks / metals / indices
             continue
         try:
             vol = float(d["quoteVolume"])
@@ -77,10 +111,13 @@ def high_volatility_coins(n=15, min_quote_volume=5_000_000, exclude=()):
     except Exception:
         return []
     exclude = set(exclude)
+    crypto = crypto_perp_symbols()                       # allowlist of genuine crypto perps
     rows = []
     for d in data:
         s = d.get("symbol", "")
         if not s.endswith("USDT") or s in exclude:
+            continue
+        if crypto and s not in crypto:                   # drop tokenized stocks / metals / indices
             continue
         try:
             change = abs(float(d["priceChangePercent"]))   # volatility proxy
