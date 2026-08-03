@@ -398,10 +398,10 @@ def _do_news_trades(t, r, state, usdt, seen, total_cap):
 # NOT apply):
 #   entry  : fresh strong news OR a volume spike + short-term momentum (see _special_candidates)
 #   size   : same 10%-of-capital slot, but 5-10x leverage
-#   stop   : a HARD 2% price stop placed as a REAL exchange order (~20% of the slot at 10x)
-#   profit : at +special_target_pct% price move (=+100% margin @10x) -> bank 50%, let the rest run;
-#            if that target isn't reached within special_deadline_hours -> bank 75%, let the rest run.
-#            The runner is yours to close by hand (a safety max-hold still applies as a backstop).
+#   stop   : a HARD stop = -20% of margin, placed as a REAL exchange order (RULE 2)
+#   profit : at +50% profit on margin -> move the stop to BREAK-EVEN (one-time, no partial);
+#            at +100% profit on margin -> CLOSE 100% of the trade (full take-profit).
+#            No partials, no runner. A safety max-hold still applies as a backstop.
 # NOTE: "crypto chatrooms / Binance Square" is NOT wired in — there is no free live or historical
 # feed for it here. News + volume-spike momentum are the available stand-ins; a Square/X source can
 # be bolted on later exactly like news.py (see its header note).
@@ -518,24 +518,31 @@ def _open_special_trade(t, symbol, direction, usdt, r, state, reason):
         price = t.futures_price(symbol)
         # MARGIN-based: stop = -20% of margin, target = +100% of margin, at ANY leverage.
         # In price terms that's (margin% / leverage): e.g. 20%/5x = 4% price, 100%/5x = 20% price.
-        sl_pct = r.get("special_stop_margin_pct", 20.0) / lev        # price move for a -20% margin loss
-        tgt_pct = r.get("special_target_margin_pct", 100.0) / lev    # price move for a +100% margin gain
+        stop_margin = r.get("special_stop_margin_pct", 20.0)
+        be_margin = r.get("special_breakeven_margin_pct", 50.0)
+        tgt_margin = r.get("special_target_margin_pct", 100.0)
+        sl_pct = stop_margin / lev                                  # price move for a -20% margin loss
+        be_pct = be_margin / lev                                    # price move for the +50% margin breakeven shift
+        tgt_pct = tgt_margin / lev                                  # price move for a +100% margin gain (full close)
         sl = price * (1 - sl_pct / 100) if direction > 0 else price * (1 + sl_pct / 100)
         t.futures_market_order(symbol, "BUY" if direction > 0 else "SELL", usdt, lev)
         stops = t.place_stops(symbol, direction, None, sl)          # hard stop = -20% of margin, on the exchange
         state[symbol] = {"side": direction, "entry": price, "sl": sl, "peak": price,
                          "special": True, "leverage": lev, "size": usdt, "timeframe": "1h",
-                         "target_pct": tgt_pct,
+                         "target_pct": tgt_pct, "be_pct": be_pct,
                          "open_epoch": time.time(), "open_time": time.strftime("%Y-%m-%d %H:%M"),
-                         "reason": reason[:160], "partial_done": False,
+                         "reason": reason[:160], "be_done": False,
                          "stop_placed": "placed" in str(stops)}
         save_state(state)
         log(f"SPECIAL {symbol} {'LONG' if direction > 0 else 'SHORT'} {usdt}USDT {lev}x | "
-            f"stop -{sl_pct:.1f}%px (=-20% margin) @ {sl:.6g} | target +{tgt_pct:.0f}%px (=+100% margin) | {reason[:60]}")
+            f"stop -{sl_pct:.1f}%px (=-{stop_margin:.0f}% margin) @ {sl:.6g} | "
+            f"breakeven at +{be_pct:.1f}%px (=+{be_margin:.0f}% margin) | "
+            f"full TP at +{tgt_pct:.1f}%px (=+{tgt_margin:.0f}% margin) | {reason[:60]}")
         note(f"Opened a SPECIAL {'LONG' if direction > 0 else 'SHORT'} trade on {_coin(symbol)} at "
              f"{price:.6g} ({lev}x), because - {reason}. Hard stop at {sl:.6g} "
-             f"({sl_pct:.1f}% away = 20% of the margin). Will bank 50% at +{tgt_pct:.0f}% price "
-             f"(= +100% of the margin) and let the rest run.")
+             f"({sl_pct:.1f}% away = -{stop_margin:.0f}% of the margin). When it reaches +{be_margin:.0f}% "
+             f"profit on margin the stop moves to break-even, and the whole trade is closed at "
+             f"+{tgt_margin:.0f}% profit on margin.")
         return True
     except guards.RiskError as e:
         log(f"special trade blocked ({symbol}): {e}")
@@ -562,7 +569,8 @@ def _do_special_trades(t, r, state, usdt, seen, total_cap):
 
 
 def _special_breakeven(t, pos, symbol, state):
-    """After banking the target, move the hard stop to entry so the runner can't become a loss."""
+    """Move the hard stop to entry (break-even) so the trade can no longer become a loss.
+    Fired once the trade reaches +50% profit on margin."""
     try:
         t.cancel_open_orders(symbol)
         t.place_stops(symbol, pos["side"], None, pos["entry"])
@@ -573,29 +581,32 @@ def _special_breakeven(t, pos, symbol, state):
 
 
 def _special_take_target(t, symbol, pos, price, r, state):
-    """Bank the target-partial (50%) + move to breakeven the INSTANT a special trade reaches
-    +target%. Takes the price as an argument so the 1s watcher can call it with no extra API
-    round-trip — this is what stops the +10% window being missed. Returns True if it acted."""
-    if pos.get("partial_done"):
+    """RULE 2 (+ breakeven-at-50%): the INSTANT a special trade reaches +100% margin, close 100%
+    of it (full take-profit). Separately, the FIRST time it reaches +50% margin, move the hard stop
+    to break-even (one-time, no partial). Takes the price so the 1s watcher can call it with no extra
+    API round-trip — this is what stops the +100% window being missed. Returns True if it CLOSED."""
+    move = (price / pos["entry"] - 1) * 100 * pos["side"]           # price move in our favour (%)
+    # 1) full take-profit: close 100% at +100% of margin
+    if move >= pos.get("target_pct", 999):
+        if _safe_close(t, symbol, pos, "special-target +100% margin", price, state):
+            log(f"SPECIAL {symbol}: +100% margin hit -> closed 100% of the trade")
+            return True
         return False
-    move = (price / pos["entry"] - 1) * 100 * pos["side"]
-    if move < pos.get("target_pct", r.get("special_target_pct", 10.0)):
-        return False
-    frac = r.get("special_partial_at_target", 0.50)
-    t.partial_close(symbol, frac)
-    _record_partial(pos, symbol, price, frac, "target")
-    pos["partial_done"] = True
-    pos["partial_reason"] = "target"
-    save_state(state)
-    if r.get("special_breakeven_after_partial", True):
+    # 2) one-time breakeven shift once +50% of margin is reached (no partial banked)
+    if not pos.get("be_done") and move >= pos.get("be_pct", 999):
         _special_breakeven(t, pos, symbol, state)
-    log(f"SPECIAL {symbol}: +{move:.1f}% target hit -> banked {frac*100:.0f}%, letting the rest run")
-    return True
+        pos["be_done"] = True
+        save_state(state)
+        log(f"SPECIAL {symbol}: +50% margin -> stop moved to break-even @ {pos['entry']:.6g}")
+        note(f"{_coin(symbol)} special trade hit +50% profit on margin — moved its stop to break-even, "
+             f"so it can't turn into a loss now. Full profit is taken at +100% on margin.")
+    return False
 
 
 def _manage_special(t, symbol, r, state):
-    """One special-trade cycle: partial-TP at the target, timed partial at the deadline, then let
-    the runner go until its (breakeven / 2%) exchange stop or a safety max-hold."""
+    """One special-trade cycle (RULE 2 + breakeven-at-50%): full take-profit at +100% margin,
+    move the stop to break-even once +50% margin is reached, hard -20% margin stop before that,
+    and a safety max-hold backstop. No partials, no runner."""
     pos = state.get(symbol)
     if not pos:
         return
@@ -605,7 +616,7 @@ def _manage_special(t, symbol, r, state):
     except Exception as e:
         log(f"special {symbol}: price fetch failed ({e})")
         return
-    # exchange may have closed us (2% stop / breakeven stop filled, or a manual close)
+    # exchange may have closed us (-20% stop / breakeven stop filled, or a manual close)
     live = {p["symbol"] for p in t.futures_positions()}
     if symbol not in live:
         _record_close(pos, symbol, price, "closed on exchange")
@@ -617,29 +628,19 @@ def _manage_special(t, symbol, r, state):
 
     move = (price / entry - 1) * 100 * side           # price move in our favour (%)
     age_h = (time.time() - pos.get("open_epoch", time.time())) / 3600.0
-    deadline = r.get("special_deadline_hours", 24)
 
-    if not pos.get("partial_done"):
-        if _special_take_target(t, symbol, pos, price, r, state):   # +target% -> bank 50% + breakeven
-            return
-        if age_h >= deadline:                         # target NOT hit within the deadline
-            frac = r.get("special_partial_at_deadline", 0.75)
-            t.partial_close(symbol, frac)
-            _record_partial(pos, symbol, price, frac, "deadline")
-            pos["partial_done"] = True
-            pos["partial_reason"] = "deadline"
-            save_state(state)
-            log(f"SPECIAL {symbol}: {deadline}h passed at {move:+.1f}% -> banked "
-                f"{frac*100:.0f}%, letting the rest run")
-            return
-
-    # runner: hold until the exchange stop fills, you close it, or the safety max-hold
-    max_hold = r.get("special_runner_max_hold_hours", 72)
-    if pos.get("partial_done") and age_h >= max_hold:
-        _safe_close(t, symbol, pos, "runner max-hold", price, state)   # Fix #1: close & verify
+    # +100% margin -> full close; +50% margin -> one-time breakeven stop shift
+    if _special_take_target(t, symbol, pos, price, r, state):
         return
+
+    # safety backstop: if it just sits there forever, close it (breakeven stop caps the downside)
+    max_hold = r.get("special_runner_max_hold_hours", 72)
+    if age_h >= max_hold:
+        _safe_close(t, symbol, pos, "max-hold backstop", price, state)   # Fix #1: close & verify
+        return
+
     tag = "LONG" if side > 0 else "SHORT"
-    stage = "runner" if pos.get("partial_done") else "pre-target"
+    stage = "breakeven-protected" if pos.get("be_done") else "pre-50%"
     log(f"HOLD SPECIAL {symbol} {tag} @ {price:.6g} | {move:+.1f}% price ({move*lev:+.0f}% margin) "
         f"| {stage} | age {age_h:.1f}h | stop {pos['sl']:.6g}")
 

@@ -232,11 +232,11 @@ def dashboard():
         if stt.get("special"):
             sl_pct = abs((sl / entry - 1) * 100) if entry else 0
             sl_txt = f'{fnum(sl)} (-{sl_pct:.0f}%)'
-            if stt.get("partial_done"):
-                banked = "50%" if stt.get("partial_reason") == "target" else "75%"
-                mid = f'target &middot; banked {banked}, runner live'
+            tgt = stt.get("target_pct", 10)
+            if stt.get("be_done"):
+                mid = f'break-even locked &middot; full close at +{tgt:g}% px (=+100% margin)'
             else:
-                mid = f'target +{stt.get("target_pct", 10):g}% &rarr; bank 50%'
+                mid = f'+50% margin &rarr; break-even &middot; full close at +{tgt:g}% px (=+100% margin)'
         else:
             sl_txt = fnum(sl)
             if peak_profit >= t_act:                              # trailing ARMED -> open lock 🔓
