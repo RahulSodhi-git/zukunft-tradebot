@@ -177,20 +177,27 @@ def dashboard():
     t_tighten = rules.get("trail_tighten_at_pct", 5.0)      # tightens past +this%
     t_norm = rules.get("trail_pct_normal", 2.0)
     t_tight = rules.get("trail_pct_tight", 1.2)
-    hist = None
+    # Fix #6: closed-trade P&L is read from the EXCHANGE (not a bot-computed CSV).
+    realized = []
+    try:
+        realized = [x for x in t.income_history(days=30) if x["type"] == "REALIZED_PNL"]
+    except Exception:
+        realized = []
+    meta = {}                                   # coin -> strategy (labels only, from the bot's action log)
     if HIST.exists():
         try:
-            hist = pd.read_csv(HIST)
-            hist["pnl"] = pd.to_numeric(hist["pnl_%"], errors="coerce")
-            hist = hist.dropna(subset=["pnl"])
+            _h = pd.read_csv(HIST)
+            for _, rr in _h.iterrows():
+                meta[str(rr["coin"])] = str(rr.get("strategy", "") or "")
         except Exception:
-            hist = None
+            pass
 
     # ---- status bar ----
     dot = "#178a3a" if run else "#98a2b3"
     status = "Bot running" if run else "Bot stopped"
-    mode = "testnet · 1x" if testnet else "LIVE · 1x"
-    win = f"{(hist['pnl'] > 0).mean() * 100:.0f}%" if hist is not None and len(hist) else "—"
+    mode = "testnet" if testnet else "LIVE"
+    win = (f"{sum(1 for x in realized if x['amount'] > 0) / len(realized) * 100:.0f}%"
+           if realized else "—")
     bal = f"${balance:,.0f}" if balance is not None else "—"
     st.markdown(
         f'<div style="display:flex;align-items:center;gap:.6rem;margin:.4rem 0 1rem">'
@@ -199,9 +206,8 @@ def dashboard():
         f'<span class="badge" style="background:#eef1f6;color:#667085">{mode}</span></div>',
         unsafe_allow_html=True)
     s = st.columns(4)
-    for col, lbl, val in zip(s, ["Balance", "Open trades", "Win rate", "Closed trades"],
-                             [bal, f"{len(positions)} / {max_coins}", win,
-                              str(len(hist)) if hist is not None else "0"]):
+    for col, lbl, val in zip(s, ["Balance", "Open trades", "Win rate (30d)", "Closed (30d)"],
+                             [bal, f"{len(positions)} / {max_coins}", win, str(len(realized))]):
         col.markdown(f'<div class="scard"><div class="lbl">{lbl}</div><div class="val">{val}</div></div>',
                      unsafe_allow_html=True)
 
@@ -344,79 +350,34 @@ def dashboard():
         st.markdown('<div class="sub">No diary yet - starts filling once the bot runs.</div>',
                     unsafe_allow_html=True)
 
-    # ---- performance charts moved to the dedicated "Analysis" page ----
-    if hist is not None and len(hist):
-        st.markdown('<div class="h">📈 Performance</div>', unsafe_allow_html=True)
-        st.markdown('<div class="sub">Full performance — daily results, cumulative P/L in $ and %, '
-                    'and strategy breakdown — is on the <b>📊 Analysis</b> page in the sidebar.</div>',
-                    unsafe_allow_html=True)
+    # ---- performance moved to the Analysis page ----
+    st.markdown('<div class="h">📈 Performance</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sub">Full performance — daily results, cumulative P/L in $ and %, and the '
+                'strategy breakdown, all read straight from the exchange — is on the <b>📊 Analysis</b> '
+                'page in the sidebar.</div>', unsafe_allow_html=True)
 
-    # ---- trade history (simple, real prices) ----
-    if hist is not None and len(hist):
-        st.markdown('<div class="h">📒 Trade history <span class="sub">(newest first · '
-                    'prices are real, target is an estimate)</span></div>', unsafe_allow_html=True)
-        h = hist.copy()
-        for c in ("entry", "exit", "price_move_%", "pnl_%"):
-            if c in h.columns:
-                h[c] = pd.to_numeric(h[c], errors="coerce")
-        h["_ct"] = pd.to_datetime(h["close_time"], errors="coerce")
-        h = h.sort_values("_ct", ascending=False).head(60)
-
-        # each strategy's typical WINNING price move (used to estimate a target price)
-        wins = hist.copy()
-        wins["pm"] = pd.to_numeric(wins["price_move_%"], errors="coerce")
-        wins = wins[wins["pm"] > 0]
-        by_strat = wins.groupby("strategy")["pm"].mean().to_dict() if len(wins) else {}
-        overall_win = wins["pm"].mean() if len(wins) else 5.0
-
-        def fmt_when(v):
-            t = pd.to_datetime(v, errors="coerce")
-            return t.strftime("%b %d, %H:%M") if pd.notna(t) else "—"
-
-        def why_closed(reason, pnl):
-            r = str(reason).lower()
-            if "trail" in r:
-                return "🟢 Trailing stop"
-            if "signal" in r:
-                return "🔄 Signal flipped"
-            if pnl is not None and pnl < 0:
-                return "🛑 Hit stop"
-            return "🛑 Closed"
-
+    # ---- recent closed trades — read from the EXCHANGE (Fix #6) ----
+    st.markdown('<div class="h">📒 Recent closed trades <span class="sub">(from the exchange)</span></div>',
+                unsafe_allow_html=True)
+    if realized:
         rows = ""
-        for _, r in h.iterrows():
-            coin = str(r["coin"]).replace("USDT", "")
-            islong = str(r["side"]).upper().startswith("L")
-            bet = ("🟢 Long", "#178a3a") if islong else ("🔴 Short", "#c0392b")
-            entry, ex = r["entry"], r["exit"]
-            mv = by_strat.get(r["strategy"], overall_win)
-            if pd.isna(mv):
-                mv = overall_win
-            tgt = entry * (1 + (mv if islong else -mv) / 100) if pd.notna(entry) else None
-            pnl = None if pd.isna(r["pnl_%"]) else float(r["pnl_%"])
-            pu = r.get("pnl_usdt")                      # REAL $ from the actual trade size (fraction-aware)
-            pu = None if pu is None or pd.isna(pu) else float(pu)
-            pcol = "#178a3a" if (pnl or 0) >= 0 else "#c0392b"
-            usd = "" if pu is None else (f"+${pu:.1f}" if pu >= 0 else f"−${abs(pu):.1f}")
-            res = "—" if pnl is None else f"{pnl:+.1f}%"
-            rows += (
-                f'<tr><td class="rsub">{fmt_when(r["open_time"])}</td>'
-                f'<td style="font-weight:500">{coin}</td>'
-                f'<td style="color:{bet[1]}">{bet[0]}</td>'
-                f'<td>{fnum(entry)}</td>'
-                f'<td class="rsub">{fnum(tgt)}</td>'
-                f'<td>{fnum(ex)}</td>'
-                f'<td style="color:{pcol};font-weight:500">{res}'
-                f'<div class="rsub">{usd}</div></td>'
-                f'<td class="rsub">{why_closed(r["exit_reason"], pnl)}</td></tr>')
-        st.markdown(
-            '<div class="hwrap"><table class="htbl"><thead><tr>'
-            '<th>When</th><th>Coin</th><th>Bet</th><th>Went in at</th>'
-            '<th>Target (est.)</th><th>Got out at</th><th>Result</th><th>Why it closed</th>'
-            f'</tr></thead><tbody>{rows}</tbody></table></div>', unsafe_allow_html=True)
-        st.caption('"Target (est.)" = this strategy\'s typical winning move applied to the entry price — '
-                   'a rough guide, not what the bot aims for (it rides winners with a trailing stop). '
-                   '"$" assumes a $100 trade.')
+        for x in sorted(realized, key=lambda z: z["time"], reverse=True)[:30]:
+            coin = str(x["symbol"]).replace("USDT", "")
+            strat = meta.get(x["symbol"], "")
+            amt = x["amount"]
+            pcol = "#178a3a" if amt >= 0 else "#c0392b"
+            when = pd.to_datetime(x["time"], unit="ms").strftime("%b %d, %H:%M")
+            usd = f"+${amt:.2f}" if amt >= 0 else f"−${abs(amt):.2f}"
+            rows += (f'<tr><td class="rsub">{when}</td><td style="font-weight:500">{coin}</td>'
+                     f'<td class="rsub">{strat}</td>'
+                     f'<td style="color:{pcol};font-weight:500">{usd}</td></tr>')
+        st.markdown('<div class="hwrap"><table class="htbl"><thead><tr>'
+                    '<th>When</th><th>Coin</th><th>Strategy</th><th>Realized P/L</th>'
+                    f'</tr></thead><tbody>{rows}</tbody></table></div>', unsafe_allow_html=True)
+        st.caption("Realized profit/loss straight from Binance (excludes fees/funding — the Analysis page "
+                   "includes those). Strategy names come from the bot's action log.")
+    else:
+        st.markdown('<div class="sub">No closed trades on the exchange yet.</div>', unsafe_allow_html=True)
 
     if err:
         st.caption(f"(live account data unavailable — check .env keys: {err})")

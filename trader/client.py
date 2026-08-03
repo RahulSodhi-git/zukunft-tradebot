@@ -165,13 +165,20 @@ class BinanceTrader:
     # ---------- exchange-sourced history / P&L (the bot never computes these itself) ----------
     def income_history(self, days=30):
         """ALL futures income events straight from the EXCHANGE (realized pnl + commission +
-        funding) — the real account changes. Returns [{type, symbol, amount, time}] newest last."""
-        start = int((time.time() - days * 86400) * 1000)
+        funding) — the real account changes. Returns [{type, symbol, amount, time}] oldest first."""
+        cur = int((time.time() - days * 86400) * 1000)
         out = []
         try:
-            for x in self.fut.futures_income(startTime=start, limit=1000):
-                out.append({"type": x.get("incomeType", ""), "symbol": x.get("symbol", ""),
-                            "amount": float(x.get("income", 0) or 0), "time": int(x.get("time", 0))})
+            for _ in range(15):                        # paginate (endpoint caps at 1000/call)
+                batch = self.fut.futures_income_history(startTime=cur, limit=1000)
+                if not batch:
+                    break
+                for x in batch:
+                    out.append({"type": x.get("incomeType", ""), "symbol": x.get("symbol", ""),
+                                "amount": float(x.get("income", 0) or 0), "time": int(x.get("time", 0))})
+                if len(batch) < 1000:
+                    break
+                cur = int(batch[-1]["time"]) + 1
         except Exception:
             pass
         return out
