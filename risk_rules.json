@@ -25,6 +25,7 @@
 
   "trade_pct_of_capital": 0.10,
   "min_trade_usdt": 5.0,
+  "rest_after_close_min": 5.0,
   "max_concurrent_positions": 10,
   "regular_slots": 7,
   "max_trades_per_batch": 3,

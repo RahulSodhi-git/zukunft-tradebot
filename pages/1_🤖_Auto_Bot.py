@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -17,6 +18,22 @@ PID, LOG, STATE, HIST, RECS, DIARY = (ROOT / f for f in
                                       ("bot.pid", "bot.log", "bot_state.json", "trade_history.csv",
                                        "recommendations.json", "activity.log"))
 CLOSE_REQ = ROOT / "close_requests.json"     # ✕ button queue -> the bot force-closes these coins
+
+
+def diagnose_exchange_error(err):
+    """Tell WHOSE fault an exchange error is, so the dashboard can show an honest banner instead of
+    always blaming the API keys. Returns (side, emoji, message)."""
+    e = str(err).lower()
+    key_markers = ["-2015", "-2014", "-1022", "invalid api-key", "api-key format", "signature for this"]
+    binance_markers = ["502", "503", "504", "bad gateway", "service unavailable", "invalid json",
+                       "<html", "-1003", "-1001", "-1000", "too many requests", "banned",
+                       "read timed out", "connection", "max retries", "temporarily unavailable"]
+    if any(m in e for m in key_markers):
+        return ("keys", "🔴", "Your API key / permissions need attention — the bot can't authenticate.")
+    if any(m in e for m in binance_markers):
+        return ("binance", "🟠", "Binance is briefly unavailable (their servers — not your bot or keys). "
+                                 "Retrying automatically; last-known values shown below.")
+    return ("unknown", "⚪", "Couldn't reach the exchange right now — retrying automatically.")
 
 
 def request_close(sym):
@@ -200,6 +217,22 @@ def dashboard():
         realized = [x for x in t.income_history(days=30) if x["type"] == "REALIZED_PNL"]
     except Exception:
         realized = []
+
+    # ---- resilience: keep the LAST-GOOD snapshot so a Binance blip never blanks the screen ----
+    stale_ts = None
+    if err is None and balance is not None:
+        st.session_state["last_good"] = {"balance": balance, "positions": positions,
+                                         "ts": time.strftime("%H:%M:%S")}
+    elif err is not None and "last_good" in st.session_state:
+        lg = st.session_state["last_good"]
+        balance = lg["balance"] if balance is None else balance
+        positions = positions or lg["positions"]
+        stale_ts = lg["ts"]
+    if err is not None:
+        side, emoji, msg = diagnose_exchange_error(err)
+        banner = st.warning if side != "keys" else st.error
+        extra = f" (showing last-known data from {stale_ts})" if stale_ts else ""
+        banner(f"{emoji} {msg}{extra}")
     meta = {}                                   # coin -> strategy (labels only, from the bot's action log)
     if HIST.exists():
         try:
@@ -431,7 +464,10 @@ def dashboard():
         st.markdown('<div class="sub">No closed trades yet.</div>', unsafe_allow_html=True)
 
     if err:
-        st.caption(f"(live account data unavailable — check .env keys: {err})")
+        side, _, _ = diagnose_exchange_error(err)
+        who = {"binance": "Binance's side (transient)", "keys": "API keys/permissions",
+               "unknown": "a connection issue"}.get(side, "a connection issue")
+        st.caption(f"(live account data unavailable — cause: {who}. Raw: {str(err)[:160]})")
     st.caption("↻ Auto-refreshes every 20 seconds")
 
 

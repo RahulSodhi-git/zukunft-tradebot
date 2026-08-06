@@ -31,6 +31,7 @@ HISTORY = 500
 LOSS_TIMES = {}    # coin -> [epoch of each losing close]; N losses within loss_ban_hours -> banned
 LAST_CLOSE = {}    # coin -> (epoch_closed, timeframe) for the short re-entry cooldown
 RECENT_OPENS = []  # timestamps of recent opens (spreads new trades out over time)
+LAST_NORMAL_CLOSE = [0.0]  # epoch of the most recent NORMAL-trade close -> global 'rest' timer
 
 
 def _coin_banned(symbol, r):
@@ -190,6 +191,8 @@ def _record_close(pos, symbol, exit_price, reason, t=None):
         if loss:
             _record_loss(symbol)
         LAST_CLOSE[symbol] = (time.time(), pos.get("timeframe", "4h"))   # short re-entry cooldown
+        if not pos.get("special") and not pos.get("news"):    # a NORMAL trade closed -> start the rest
+            LAST_NORMAL_CLOSE[0] = time.time()
         pnl_txt = f"{pnl_usd:+.2f} USDT ({pnl_pct:+.1f}% on margin)" if pnl_usd is not None else "see exchange"
         note(f"Closed {_coin(symbol)} ({'long' if side > 0 else 'short'}) at {exit_price:.6g}. "
              f"Reason: {reason}. Real P&L: {pnl_txt}. Margin used: {margin:.0f} USDT.")
@@ -831,10 +834,17 @@ def run_auto(capital, max_coins=None):
                     _do_special_trades(t, r, state, cap_now, seen_special, total_cap)
                 except Exception as e:
                     log(f"special check failed: {e}")
-            # 3) NORMAL strategy slots — funded from whatever capital is LEFT after specials
+            # 3) NORMAL strategy slots — funded from whatever capital is LEFT after specials.
+            #    REST TIMER: after any normal trade closes, wait rest_after_close_min before scanning
+            #    for a new one (open-trade watching every 1s is UNAFFECTED — this only gates NEW opens).
+            rest_s = r.get("rest_after_close_min", 5) * 60
+            resting = time.time() - LAST_NORMAL_CLOSE[0] < rest_s
             regular = sum(1 for v in state.values() if not v.get("news") and not v.get("special"))
             slots = min(reg_slots - regular, total_cap - len(state))
-            if slots > 0:
+            if slots > 0 and resting:
+                left = int(rest_s - (time.time() - LAST_NORMAL_CLOSE[0]))
+                log(f"resting {left}s after the last trade close before scanning for a new normal trade")
+            elif slots > 0:
                 log(f"Scanning for the best setups… ({slots} normal slot(s) free)")
                 picks = scan_and_rank(coins, min_trades=r.get("min_trades_for_strategy", 20),
                                       coin_limit=r.get("scan_coin_limit", 120),
