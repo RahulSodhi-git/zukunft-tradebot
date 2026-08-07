@@ -1,0 +1,15 @@
+[Unit]
+Description=Vivek OI + Liquidation Recorder (DATA ONLY - no trading, no keys)
+After=network.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/tradebot
+ExecStart=/home/ubuntu/tradebot/.venv/bin/python recorder.py
+Restart=always
+RestartSec=10
+StandardOutput=append:/home/ubuntu/tradebot/recorder.log
+StandardError=append:/home/ubuntu/tradebot/recorder.log
+
+[Install]
+WantedBy=multi-user.target

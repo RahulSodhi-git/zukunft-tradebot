@@ -11,3 +11,7 @@ trade_history.csv
 recommendations.json
 activity.log
 ui_settings.json
+
+# recorder collected data (large, not for git)
+data/
+recorder.log
