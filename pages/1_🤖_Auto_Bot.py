@@ -274,24 +274,41 @@ def dashboard():
         sl = stt.get("sl", entry * (1 - 0.20 * side))
         strat = stt.get("strategy", "—")
         lev = stt.get("leverage", 1)
-        peak = stt.get("peak", entry)
-        peak = max(peak, mark) if side > 0 else min(peak, mark)   # include latest tick
-        peak_profit = (peak / entry - 1) * 100 * side if entry else 0
-        col = "#178a3a" if pl >= 0 else "#c0392b"
-        # ---- middle field: SPECIAL trades show target/partial; everything else shows trailing ----
+        # ---- PEAK: normal trades track the price high-water mark; SPECIALS track it in MARGIN
+        # (peak_margin). Using the stale price 'peak' for specials made the display follow price DOWN. ----
+        peak_price = stt.get("peak", entry)
+        peak_price = max(peak_price, mark) if side > 0 else min(peak_price, mark)
         if stt.get("special"):
-            sl_pct = abs((sl / entry - 1) * 100) if entry else 0
-            sl_txt = f'{fnum(sl)} (-{sl_pct:.0f}%)'
-            tgt = stt.get("target_pct", 10)
-            if stt.get("be_done"):
-                mid = f'break-even locked &middot; full close at +{tgt:g}% px (=+100% margin)'
-            else:
-                mid = f'+50% margin &rarr; break-even &middot; full close at +{tgt:g}% px (=+100% margin)'
+            cur_margin = (mark / entry - 1) * 100 * side * lev if entry else 0
+            pm = stt.get("peak_margin")
+            peak_profit = max(pm if pm is not None else cur_margin, cur_margin)   # true high-water margin %
+        else:
+            peak_profit = (peak_price / entry - 1) * 100 * side if entry else 0
+        col = "#178a3a" if pl >= 0 else "#c0392b"
+        # ---- middle field ----
+        if stt.get("special"):
+            ladder = rules.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50], [90, 75]])
+            tgt_m = rules.get("special_target_margin_pct", 100)
+            rung = int(stt.get("rung") or 0)
+            if rung <= 0:                                          # still on the -20% hard stop
+                eff_sl = sl
+                nxt = ladder[0][0] if ladder else 25
+                mid = (f'🔒 stop -20% margin &middot; ladders up at +{nxt:g}% '
+                       f'&middot; full close +{tgt_m:g}% margin')
+            else:                                                 # ladder engaged -> stop moved up
+                cur_stop = ladder[rung - 1][1]                    # 0 = break-even, else +25/50/75
+                eff_sl = entry if cur_stop == 0 else entry * (1 + (cur_stop / lev) / 100 * side)
+                stop_lbl = 'break-even' if cur_stop == 0 else f'+{cur_stop:g}% margin'
+                nxt = ladder[rung][0] if rung < len(ladder) else None
+                nxt_txt = f' &middot; next rung +{nxt:g}%' if nxt else ''
+                mid = (f'🔒 stop locked at {stop_lbl}{nxt_txt} '
+                       f'&middot; full close +{tgt_m:g}% margin')
+            sl_txt = fnum(eff_sl)
         else:
             sl_txt = fnum(sl)
             if peak_profit >= t_act:                              # trailing ARMED -> open lock 🔓
                 tpct = t_tight if peak_profit >= t_tighten else t_norm
-                tstop = peak * (1 - tpct / 100) if side > 0 else peak * (1 + tpct / 100)
+                tstop = peak_price * (1 - tpct / 100) if side > 0 else peak_price * (1 + tpct / 100)
                 locked = (tstop / entry - 1) * 100 * side         # profit locked in
                 lcol = "#178a3a" if locked >= 0 else "#c0392b"
                 mid = (f'🔓 trail {tpct:g}% @ {fnum(tstop)} &rarr; '
