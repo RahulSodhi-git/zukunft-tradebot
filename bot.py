@@ -283,7 +283,7 @@ def watch_positions(t, r, state):
             continue
         if pos.get("special"):                   # special: not trailed, but 1s-check the +target% window
             try:
-                _special_take_target(t, sym, pos, price, r, state)
+                _special_manage_stop(t, sym, pos, price, r, state)
             except Exception as e:
                 log(f"fast special {sym}: {e}")
             continue
@@ -616,30 +616,27 @@ def _open_special_trade(t, symbol, direction, usdt, r, state, reason):
         # MARGIN-based: stop = -20% of margin, target = +100% of margin, at ANY leverage.
         # In price terms that's (margin% / leverage): e.g. 20%/5x = 4% price, 100%/5x = 20% price.
         stop_margin = r.get("special_stop_margin_pct", 20.0)
-        be_margin = r.get("special_breakeven_margin_pct", 50.0)
         tgt_margin = r.get("special_target_margin_pct", 100.0)
         sl_pct = stop_margin / lev                                  # price move for a -20% margin loss
-        be_pct = be_margin / lev                                    # price move for the +50% margin breakeven shift
         tgt_pct = tgt_margin / lev                                  # price move for a +100% margin gain (full close)
         sl = price * (1 - sl_pct / 100) if direction > 0 else price * (1 + sl_pct / 100)
         t.futures_market_order(symbol, "BUY" if direction > 0 else "SELL", usdt, lev)
         stops = t.place_stops(symbol, direction, None, sl)          # hard stop = -20% of margin, on the exchange
         state[symbol] = {"side": direction, "entry": price, "sl": sl, "peak": price,
                          "special": True, "leverage": lev, "size": usdt, "timeframe": "1h",
-                         "target_pct": tgt_pct, "be_pct": be_pct,
+                         "target_pct": tgt_pct, "target_margin": tgt_margin,
+                         "peak_margin": 0.0, "rung": 0,
                          "open_epoch": time.time(), "open_time": time.strftime("%Y-%m-%d %H:%M"),
-                         "reason": reason[:160], "be_done": False,
+                         "reason": reason[:160],
                          "stop_placed": "placed" in str(stops)}
         save_state(state)
         log(f"SPECIAL {symbol} {'LONG' if direction > 0 else 'SHORT'} {usdt}USDT {lev}x | "
-            f"stop -{sl_pct:.1f}%px (=-{stop_margin:.0f}% margin) @ {sl:.6g} | "
-            f"breakeven at +{be_pct:.1f}%px (=+{be_margin:.0f}% margin) | "
-            f"full TP at +{tgt_pct:.1f}%px (=+{tgt_margin:.0f}% margin) | {reason[:60]}")
+            f"hard stop -{sl_pct:.1f}%px (=-{stop_margin:.0f}% margin) @ {sl:.6g} | "
+            f"ladder 25->BE, 50->25, 75->50, 90->75 | full TP +{tgt_margin:.0f}% margin | {reason[:50]}")
         note(f"Opened a SPECIAL {'LONG' if direction > 0 else 'SHORT'} trade on {_coin(symbol)} at "
-             f"{price:.6g} ({lev}x), because - {reason}. Hard stop at {sl:.6g} "
-             f"({sl_pct:.1f}% away = -{stop_margin:.0f}% of the margin). When it reaches +{be_margin:.0f}% "
-             f"profit on margin the stop moves to break-even, and the whole trade is closed at "
-             f"+{tgt_margin:.0f}% profit on margin.")
+             f"{price:.6g} ({lev}x), because - {reason}. Hard stop -{stop_margin:.0f}% of margin. As profit "
+             f"grows the stop ladders up: +25%->break-even, +50%->+25%, +75%->+50%, +90%->+75%, and it "
+             f"books the whole trade at +{tgt_margin:.0f}% profit on margin.")
         return True
     except guards.RiskError as e:
         log(f"special trade blocked ({symbol}): {e}")
@@ -671,38 +668,68 @@ def _do_special_trades(t, r, state, cap_now, seen, total_cap):
             free -= 1
 
 
-def _special_breakeven(t, pos, symbol, state):
-    """Move the hard stop to entry (break-even) so the trade can no longer become a loss.
-    Fired once the trade reaches +50% profit on margin."""
+def _special_set_stop(t, symbol, pos, state, sl_price, label):
+    """Push the REAL exchange stop up to sl_price — a backstop for when the bot is OFFLINE. Verifies
+    the order was actually accepted (unlike the old code, which assumed success). If it fails, the
+    in-loop ladder guard still protects the trade while the bot is up, and the next rung retries."""
+    ok = False
     try:
         t.cancel_open_orders(symbol)
-        t.place_stops(symbol, pos["side"], None, pos["entry"])
-        pos["sl"] = pos["entry"]
-        save_state(state)
+        res = t.place_stops(symbol, pos["side"], None, sl_price)
+        ok = "placed" in str(res)
+        if not ok:
+            log(f"SPECIAL {symbol}: exchange stop move to {label} FAILED ({res}) — in-loop guard active, will retry")
     except Exception as e:
-        log(f"special breakeven ({symbol}) failed: {e}")
+        log(f"SPECIAL {symbol}: exchange stop move to {label} error ({e}) — in-loop guard active")
+    if ok:
+        pos["sl"] = sl_price
+        save_state(state)
+    return ok
 
 
-def _special_take_target(t, symbol, pos, price, r, state):
-    """RULE 2 (+ breakeven-at-50%): the INSTANT a special trade reaches +100% margin, close 100%
-    of it (full take-profit). Separately, the FIRST time it reaches +50% margin, move the hard stop
-    to break-even (one-time, no partial). Takes the price so the 1s watcher can call it with no extra
-    API round-trip — this is what stops the +100% window being missed. Returns True if it CLOSED."""
-    move = (price / pos["entry"] - 1) * 100 * pos["side"]           # price move in our favour (%)
-    # 1) full take-profit: close 100% at +100% of margin
-    if move >= pos.get("target_pct", 999):
-        if _safe_close(t, symbol, pos, "special-target +100% margin", price, state):
-            log(f"SPECIAL {symbol}: +100% margin hit -> closed 100% of the trade")
+def _special_manage_stop(t, symbol, pos, price, r, state):
+    """Ladder stop-loss + full take-profit for a special trade. Runs every 1s (fast watcher) AND every
+    slow cycle. Returns True if it CLOSED the trade.
+
+    Ladder — as PEAK profit-on-margin climbs, the stop ratchets UP (never down):
+        peak +25% -> stop break-even | +50% -> +25% | +75% -> +50% | +90% -> +75% | +100% -> full close.
+    Below the first rung, the -20%-of-margin hard stop (a real exchange order) is the floor.
+
+    The stop is ENFORCED IN-LOOP — the bot closes the trade itself the moment price crosses the rung.
+    This is the fix for the old bug: a cancel/replace of an exchange order could silently fail and
+    leave the position unprotected. Each new rung is ALSO pushed to the exchange as an offline backstop."""
+    lev = pos.get("leverage", 1)
+    move = (price / pos["entry"] - 1) * 100 * pos["side"]            # price move in our favour (%)
+    margin = move * lev                                              # profit ON MARGIN (%)
+    peak = max(pos.get("peak_margin", margin), margin)
+    pos["peak_margin"] = peak
+    target_margin = pos.get("target_margin", pos.get("target_pct", 20) * lev)
+    # 1) full take-profit at +100% of margin
+    if margin >= target_margin:
+        if _safe_close(t, symbol, pos, f"special TP +{target_margin:.0f}% margin", price, state):
+            log(f"SPECIAL {symbol}: +{margin:.0f}% margin hit -> closed 100% of the trade")
             return True
         return False
-    # 2) one-time breakeven shift once +50% of margin is reached (no partial banked)
-    if not pos.get("be_done") and move >= pos.get("be_pct", 999):
-        _special_breakeven(t, pos, symbol, state)
-        pos["be_done"] = True
+    # 2) current ladder stop (in margin) = the highest rung the PEAK has reached
+    ladder = r.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50], [90, 75]])
+    stop_margin, rung = None, 0
+    for i, (trig, sl) in enumerate(ladder, start=1):
+        if peak >= trig:
+            stop_margin, rung = sl, i
+    # 3) a NEW rung reached -> push the exchange stop up (offline backstop) + diary
+    if rung > pos.get("rung", 0):
+        pos["rung"] = rung
+        sl_price = pos["entry"] * (1 + (stop_margin / lev) / 100 * pos["side"])
+        lbl = "break-even" if stop_margin == 0 else f"+{stop_margin:.0f}% margin"
+        _special_set_stop(t, symbol, pos, state, sl_price, lbl)
         save_state(state)
-        log(f"SPECIAL {symbol}: +50% margin -> stop moved to break-even @ {pos['entry']:.6g}")
-        note(f"{_coin(symbol)} special trade hit +50% profit on margin — moved its stop to break-even, "
-             f"so it can't turn into a loss now. Full profit is taken at +100% on margin.")
+        log(f"SPECIAL {symbol}: peak +{peak:.0f}% margin -> ladder stop now {lbl}")
+        note(f"{_coin(symbol)} special reached +{peak:.0f}% profit on margin -> stop laddered up to {lbl}.")
+    # 4) ENFORCE the ladder stop IN-LOOP (reliable; independent of the exchange order)
+    if rung > 0 and margin <= stop_margin:
+        if _safe_close(t, symbol, pos, f"special ladder-stop @ +{stop_margin:.0f}% margin", price, state):
+            log(f"SPECIAL {symbol}: fell to +{margin:.0f}% margin (<= ladder +{stop_margin:.0f}%) -> closed")
+            return True
     return False
 
 
@@ -732,20 +759,23 @@ def _manage_special(t, symbol, r, state):
     move = (price / entry - 1) * 100 * side           # price move in our favour (%)
     age_h = (time.time() - pos.get("open_epoch", time.time())) / 3600.0
 
-    # +100% margin -> full close; +50% margin -> one-time breakeven stop shift
-    if _special_take_target(t, symbol, pos, price, r, state):
+    # ladder stop (in-loop) + full close at +100% margin
+    if _special_manage_stop(t, symbol, pos, price, r, state):
         return
 
-    # safety backstop: if it just sits there forever, close it (breakeven stop caps the downside)
+    # safety backstop: if it just sits there forever, close it (the ladder stop caps the downside)
     max_hold = r.get("special_runner_max_hold_hours", 72)
     if age_h >= max_hold:
         _safe_close(t, symbol, pos, "max-hold backstop", price, state)   # Fix #1: close & verify
         return
 
     tag = "LONG" if side > 0 else "SHORT"
-    stage = "breakeven-protected" if pos.get("be_done") else "pre-50%"
-    log(f"HOLD SPECIAL {symbol} {tag} @ {price:.6g} | {move:+.1f}% price ({move*lev:+.0f}% margin) "
-        f"| {stage} | age {age_h:.1f}h | stop {pos['sl']:.6g}")
+    rung = pos.get("rung", 0)
+    peak = pos.get("peak_margin", move * lev)
+    ladder = r.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50], [90, 75]])
+    stop_lbl = "-20% (hard)" if rung == 0 else ("BE" if ladder[rung - 1][1] == 0 else f"+{ladder[rung-1][1]:.0f}%")
+    log(f"HOLD SPECIAL {symbol} {tag} @ {price:.6g} | {move*lev:+.0f}% margin (peak +{peak:.0f}%) "
+        f"| stop {stop_lbl} | age {age_h:.1f}h")
 
 
 def _orphan_sweep(t, state):

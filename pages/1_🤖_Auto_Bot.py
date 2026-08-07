@@ -430,6 +430,16 @@ def dashboard():
         except (TypeError, ValueError):
             return None
 
+    def _held(open_t, close_t):
+        try:
+            d = pd.to_datetime(close_t) - pd.to_datetime(open_t)
+            mins = int(d.total_seconds() // 60)
+            if mins < 0:
+                return "—"
+            return f"{mins}m" if mins < 60 else f"{mins // 60}h {mins % 60}m"
+        except Exception:
+            return "—"
+
     if closed:
         rows = ""
         for rr in closed:
@@ -438,6 +448,12 @@ def dashboard():
             strat = str(rr.get("strategy", "") or "")
             tag = "⚡ special" if typ == "special" else (strat or typ)
             when = str(rr.get("close_time", ""))
+            side = str(rr.get("side", "") or "").upper()
+            side_html = (f'<span style="color:#178a3a;font-weight:600">▲ LONG</span>' if side == "LONG"
+                         else f'<span style="color:#c0392b;font-weight:600">▼ SHORT</span>' if side == "SHORT"
+                         else "—")
+            reason = str(rr.get("exit_reason", "") or "—")
+            held = _held(rr.get("open_time", ""), rr.get("close_time", ""))
             margin, pnl, pct = _num(rr.get("margin_usdt")), _num(rr.get("pnl_usdt")), _num(rr.get("pnl_%"))
             margin_txt = f"${margin:,.0f}" if margin else "—"
             if pnl is None:
@@ -451,15 +467,16 @@ def dashboard():
                 ccol = "#178a3a" if pct >= 0 else "#c0392b"
                 pct_txt = f"{pct:+.1f}%"
             rows += (f'<tr><td class="rsub">{when}</td><td style="font-weight:500">{coin}</td>'
-                     f'<td class="rsub">{tag}</td><td>{margin_txt}</td>'
+                     f'<td>{side_html}</td><td class="rsub">{tag}</td>'
+                     f'<td class="rsub">{reason}</td><td class="rsub">{held}</td><td>{margin_txt}</td>'
                      f'<td style="color:{ccol};font-weight:500">{pct_txt}</td>'
                      f'<td style="color:{pcol};font-weight:500">{usd}</td></tr>')
         st.markdown('<div class="hwrap"><table class="htbl"><thead><tr>'
-                    '<th>When</th><th>Coin</th><th>Type</th><th>Margin used</th>'
-                    '<th>% on margin</th><th>P/L $ (exchange)</th>'
+                    '<th>When</th><th>Coin</th><th>Side</th><th>Type</th><th>Close reason</th>'
+                    '<th>Held for</th><th>Margin used</th><th>% on margin</th><th>P/L $ (exchange)</th>'
                     f'</tr></thead><tbody>{rows}</tbody></table></div>', unsafe_allow_html=True)
         st.caption("P/L $ is the ACTUAL realized profit/loss from Binance for that trade; % is on the margin "
-                   "used (the trade size). Trades closed before this update may show — for margin/%.")
+                   "used (the trade size). Trades closed before this update may show — for the newer columns.")
     else:
         st.markdown('<div class="sub">No closed trades yet.</div>', unsafe_allow_html=True)
 
