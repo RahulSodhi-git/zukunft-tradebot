@@ -69,7 +69,9 @@ started = status.get("started")
 elapsed_d = None
 if started:
     try:
-        elapsed_d = (pd.Timestamp.utcnow().tz_localize(None) - pd.to_datetime(started)).total_seconds() / 86400
+        from datetime import datetime, timezone
+        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)   # naive UTC, matches `started`
+        elapsed_d = (now_naive - pd.to_datetime(started)).total_seconds() / 86400
     except Exception:
         elapsed_d = None
 
