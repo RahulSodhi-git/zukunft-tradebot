@@ -407,6 +407,14 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                          f"{'long' if sig > 0 else 'short'}, but the bigger {htf} trend is "
                          f"{'up' if trend > 0 else 'down'}, so it would be fighting the trend.")
                     return
+                cap = r.get("max_per_strategy", 2)     # risk cap: max N open normal trades per strategy
+                same = sum(1 for v in state.values()
+                           if not v.get("special") and not v.get("news") and v.get("strategy") == name)
+                if same >= cap:
+                    log(f"{symbol}: {name} already has {same} open normal trade(s) (cap {cap}) -> skip")
+                    note(f"Skipped {_coin(symbol)} - the {name} strategy already has {same} trade(s) open "
+                         f"(limit {cap} per strategy, so one strategy can't dominate the book).")
+                    return
                 leverage = auto_leverage(df, parr,     # normal trades keep their own (1x) cap,
                                          {**r, "max_leverage": r.get("normal_max_leverage", 1)})
                 guards.check_order(symbol, usdt, leverage)

@@ -28,6 +28,7 @@
   "rest_after_close_min": 5.0,
   "max_concurrent_positions": 10,
   "regular_slots": 7,
+  "max_per_strategy": 2,
   "max_trades_per_batch": 3,
   "open_batch_window_min": 30,
 
