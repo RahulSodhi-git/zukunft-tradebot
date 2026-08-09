@@ -395,18 +395,27 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                      f"{'long' if sig > 0 else 'short'}, but only {conf} strategies agreed "
                      f"(needs at least {need}).")
             else:
-                htf = _HIGHER_TF.get(timeframe, "1d")     # trend filter: trade only WITH the bigger trend
-                try:
-                    trend = higher_tf_trend(get_ohlcv(symbol, htf, 300, closed_only=True))
-                except Exception:
-                    trend = sig                            # can't fetch -> don't block
-                if sig != trend:
-                    log(f"{symbol}: {name} {'LONG' if sig > 0 else 'SHORT'} but {htf} trend is "
-                        f"{'UP' if trend > 0 else 'DOWN'} -> skip (counter-trend)")
-                    note(f"Skipped {_coin(symbol)} - {name} wanted to go "
-                         f"{'long' if sig > 0 else 'short'}, but the bigger {htf} trend is "
-                         f"{'up' if trend > 0 else 'down'}, so it would be fighting the trend.")
-                    return
+                if r.get("normal_trend_filter", True):    # daily-trend filter (OFF when replaced by OI gate)
+                    htf = _HIGHER_TF.get(timeframe, "1d")
+                    try:
+                        trend = higher_tf_trend(get_ohlcv(symbol, htf, 300, closed_only=True))
+                    except Exception:
+                        trend = sig                        # can't fetch -> don't block
+                    if sig != trend:
+                        log(f"{symbol}: {name} {'LONG' if sig > 0 else 'SHORT'} but {htf} trend is "
+                            f"{'UP' if trend > 0 else 'DOWN'} -> skip (counter-trend)")
+                        note(f"Skipped {_coin(symbol)} - {name} wanted to go "
+                             f"{'long' if sig > 0 else 'short'}, but the bigger {htf} trend is "
+                             f"{'up' if trend > 0 else 'down'}, so it would be fighting the trend.")
+                        return
+                if r.get("normal_require_oi_rising", False):   # OI-rising gate (fresh money behind the move)
+                    rising = t.oi_rising(symbol, r.get("oi_gate_pct", 2.0), r.get("oi_gate_lookback_min", 45))
+                    if rising is False:                    # None (data unavailable) -> fail-open, allow
+                        log(f"{symbol}: OI not rising >= {r.get('oi_gate_pct', 2.0)}% in "
+                            f"{r.get('oi_gate_lookback_min', 45)}m -> skip (no fresh money)")
+                        note(f"Skipped {_coin(symbol)} - open interest isn't rising, so there's no fresh "
+                             f"money confirming the move (OI-quality filter).")
+                        return
                 cap = r.get("max_per_strategy", 2)     # risk cap: max N open normal trades per strategy
                 same = sum(1 for v in state.values()
                            if not v.get("special") and not v.get("news") and v.get("strategy") == name)
@@ -668,6 +677,12 @@ def _do_special_trades(t, r, state, cap_now, seen, total_cap):
             break
         if c["symbol"] in state:                 # never double-up on a coin
             continue
+        if r.get("special_require_oi_rising", False):   # OI-rising gate — fresh money must back the move
+            rising = t.oi_rising(c["symbol"], r.get("oi_gate_pct", 2.0), r.get("oi_gate_lookback_min", 45))
+            if rising is False:                  # None (data unavailable) -> fail-open, allow
+                log(f"special skip {c['symbol']}: OI not rising >= {r.get('oi_gate_pct', 2.0)}% "
+                    f"in {r.get('oi_gate_lookback_min', 45)}m (no fresh money)")
+                continue
         usdt = _open_size(t, r, cap_now)         # 10% of capital, capped by free margin
         if usdt < min_usdt:                      # nothing left even for a priority special
             log(f"special skip {c['symbol']}: only {usdt:.2f} USDT free (< {min_usdt} min)")

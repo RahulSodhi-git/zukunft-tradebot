@@ -30,6 +30,13 @@
   "regular_slots": 7,
   "max_per_strategy": 2,
   "max_trades_per_batch": 3,
+
+  "_oi_gate_note": "OI-rising entry filter. To REVERSE to pre-OI behaviour: special -> set special_require_oi_rising=false; normal -> set normal_require_oi_rising=false AND normal_trend_filter=true.",
+  "oi_gate_pct": 2.0,
+  "oi_gate_lookback_min": 45,
+  "special_require_oi_rising": true,
+  "normal_require_oi_rising": true,
+  "normal_trend_filter": false,
   "open_batch_window_min": 30,
 
   "exclude_symbols": [

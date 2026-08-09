@@ -1,6 +1,7 @@
 """Binance wrapper for spot + futures (testnet or live). One safe place that talks to Binance."""
 import time
 
+import requests
 from binance.client import Client
 
 from . import settings
@@ -194,6 +195,25 @@ class BinanceTrader:
             for x in batch:
                 tot += float(x.get("income", 0) or 0)
             return round(tot, 4)
+        except Exception:
+            return None
+
+    def oi_rising(self, symbol, pct=2.0, lookback_min=45):
+        """True if OPEN INTEREST rose >= pct% over the last lookback_min minutes — i.e. fresh money is
+        entering behind the move (validated to sharply improve entry quality). Uses Binance's public
+        5-min open-interest history. Returns None if the data can't be fetched, so callers can
+        fail-OPEN (a data glitch must never block trading)."""
+        try:
+            need = max(2, lookback_min // 5 + 1)
+            d = requests.get("https://fapi.binance.com/futures/data/openInterestHist",
+                             params={"symbol": symbol.upper(), "period": "5m", "limit": need + 1},
+                             timeout=10).json()
+            if not isinstance(d, list) or len(d) < 2:
+                return None
+            then_oi, now_oi = float(d[0]["sumOpenInterest"]), float(d[-1]["sumOpenInterest"])
+            if then_oi <= 0:
+                return None
+            return (now_oi / then_oi - 1) * 100 >= pct
         except Exception:
             return None
 
