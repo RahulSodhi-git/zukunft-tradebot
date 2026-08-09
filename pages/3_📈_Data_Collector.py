@@ -10,7 +10,7 @@ import streamlit as st
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
-OI_CSV, LIQ_CSV, STATUS = DATA / "oi_history.csv", DATA / "liq_events.csv", DATA / "recorder_status.json"
+OI_CSV, LIQ_CSV, STATUS = DATA / "oi_history.csv", DATA / "liq_buckets.csv", DATA / "recorder_status.json"
 TARGET_DAYS = 7
 
 st.set_page_config(page_title="Vivek — Data Collector", page_icon="📈", layout="wide")
@@ -57,13 +57,14 @@ alive = False
 if STATUS.exists():
     alive = (time.time() - STATUS.stat().st_mtime) < 180        # heartbeat within 3 min
 
-ws = status.get("ws", "unknown")
+cz = status.get("coinalyze", "unknown")
 dot = "#178a3a" if alive else "#c0392b"
 st.markdown(
     f'<div style="display:flex;align-items:center;gap:.6rem;margin:.3rem 0 1rem">'
     f'<span style="width:9px;height:9px;border-radius:50%;background:{dot};display:inline-block"></span>'
     f'<b>{"Recorder running" if alive else "Recorder not updating"}</b>'
-    f'<span style="color:#667085">· liquidation stream: {ws}</span></div>', unsafe_allow_html=True)
+    f'<span style="color:#667085">· OI: Binance REST · liquidations: Coinalyze ({cz})</span></div>',
+    unsafe_allow_html=True)
 
 started = status.get("started")
 elapsed_d = None
@@ -78,7 +79,7 @@ if started:
 m = st.columns(4)
 m[0].metric("Coins tracked", status.get("coins", "—"))
 m[1].metric("OI samples", f"{status.get('oi_samples', 0):,}")
-m[2].metric("Liquidations logged", f"{status.get('liq_events', 0):,}")
+m[2].metric("Liq buckets (5m)", f"{status.get('liq_buckets', 0):,}")
 m[3].metric("Collecting for", f"{elapsed_d:.1f} d" if elapsed_d is not None else "—")
 
 if elapsed_d is not None:
@@ -89,26 +90,29 @@ st.caption(f"Started (UTC): {started or '—'} · last OI poll: {status.get('las
 
 st.divider()
 
-# ---- liquidations (last hour, from the file tail) ----
-st.subheader("💥 Recent liquidations")
-liq = tail_df(LIQ_CSV, ["ts", "symbol", "side", "price", "qty", "usd"], kb=800)
+# ---- liquidations (5-min buckets from Coinalyze, from the file tail) ----
+st.subheader("💥 Recent liquidations (Coinalyze, 5-min buckets)")
+liq = tail_df(LIQ_CSV, ["ts", "symbol", "long_usd", "short_usd"], kb=800)
 if liq.empty:
-    st.info("No liquidations logged yet (or the recorder just started).")
+    st.info("No liquidation buckets logged yet (recorder just started or COINALYZE_KEY missing).")
 else:
-    liq["dt"] = pd.to_datetime(liq["ts"], unit="ms")
-    cutoff = liq["ts"].max() - 3600_000
-    last_h = liq[liq["ts"] >= cutoff]
-    # BUY-side = a SHORT was liquidated (bullish squeeze); SELL = a LONG liquidated (bearish flush)
-    g = last_h.assign(kind=last_h["side"].map({"BUY": "short-liqs (↑ squeeze)", "SELL": "long-liqs (↓ flush)"}))
-    lead = (g.groupby(["symbol", "kind"])["usd"].sum().reset_index()
-            .sort_values("usd", ascending=False).head(15))
+    liq["dt"] = pd.to_datetime(liq["ts"], unit="s")            # Coinalyze ts is unix SECONDS
+    cutoff = liq["ts"].max() - 6 * 3600
+    lh = liq[liq["ts"] >= cutoff].copy()
+    lh["total"] = lh["long_usd"] + lh["short_usd"]
+    # long_usd = longs liquidated (↓ flush → short bias); short_usd = shorts liquidated (↑ squeeze → long bias)
+    top = lh.groupby("symbol")[["long_usd", "short_usd"]].sum().reset_index()
+    top["total"] = top["long_usd"] + top["short_usd"]
+    top = top.sort_values("total", ascending=False).head(15)
     c1, c2 = st.columns(2)
-    c1.markdown("**Biggest liquidation clusters — last 1h ($)**")
-    c1.dataframe(lead.style.format({"usd": "${:,.0f}"}), use_container_width=True, hide_index=True)
-    recent = liq.sort_values("ts", ascending=False).head(15)[["dt", "symbol", "side", "price", "usd"]]
-    c2.markdown("**Most recent individual liquidations**")
-    c2.dataframe(recent.style.format({"price": "{:.6g}", "usd": "${:,.0f}"}),
+    c1.markdown("**Biggest liquidations by coin — last 6h ($)**")
+    c1.dataframe(top[["symbol", "long_usd", "short_usd"]].style.format(
+        {"long_usd": "${:,.0f}", "short_usd": "${:,.0f}"}), use_container_width=True, hide_index=True)
+    recent = lh.sort_values("ts", ascending=False).head(15)[["dt", "symbol", "long_usd", "short_usd"]]
+    c2.markdown("**Most recent 5-min buckets**")
+    c2.dataframe(recent.style.format({"long_usd": "${:,.0f}", "short_usd": "${:,.0f}"}),
                  use_container_width=True, hide_index=True)
+    st.caption("long_usd = longs force-sold (↓ flush, bearish) · short_usd = shorts force-bought (↑ squeeze, bullish)")
 
 st.divider()
 
