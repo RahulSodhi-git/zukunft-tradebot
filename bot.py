@@ -638,6 +638,7 @@ def _open_special_trade(t, symbol, direction, usdt, r, state, reason):
         tgt_pct = tgt_margin / lev                                  # price move for a +100% margin gain (full close)
         sl = price * (1 - sl_pct / 100) if direction > 0 else price * (1 + sl_pct / 100)
         t.futures_market_order(symbol, "BUY" if direction > 0 else "SELL", usdt, lev)
+        t.cancel_open_orders(symbol)                                # clear any leftover order -> avoids -4130
         stops = t.place_stops(symbol, direction, None, sl)          # hard stop = -20% of margin, on the exchange
         state[symbol] = {"side": direction, "entry": price, "sl": sl, "peak": price,
                          "special": True, "leverage": lev, "size": usdt, "timeframe": "1h",
@@ -748,10 +749,16 @@ def _special_manage_stop(t, symbol, pos, price, r, state):
         save_state(state)
         log(f"SPECIAL {symbol}: peak +{peak:.0f}% margin -> ladder stop now {lbl}")
         note(f"{_coin(symbol)} special reached +{peak:.0f}% profit on margin -> stop laddered up to {lbl}.")
-    # 4) ENFORCE the ladder stop IN-LOOP (reliable; independent of the exchange order)
-    if rung > 0 and margin <= stop_margin:
-        if _safe_close(t, symbol, pos, f"special ladder-stop @ +{stop_margin:.0f}% margin", price, state):
-            log(f"SPECIAL {symbol}: fell to +{margin:.0f}% margin (<= ladder +{stop_margin:.0f}%) -> closed")
+    # 4) ENFORCE the stop IN-LOOP (reliable; independent of the exchange order, which can silently fail
+    #    to place on thin coins / -4130). CRITICAL: this now includes the -20% HARD FLOOR at rung 0 —
+    #    the bot itself closes the trade, so a missing/failed exchange stop can NEVER let a special run
+    #    to liquidation again (the TSTUSDT -99% bug). Runs every 1s in the fast watcher.
+    hard = r.get("special_stop_margin_pct", 20.0)
+    floor = stop_margin if rung > 0 else -hard
+    if margin <= floor:
+        lbl = f"+{floor:.0f}% margin (ladder)" if rung > 0 else f"-{hard:.0f}% margin (hard floor)"
+        if _safe_close(t, symbol, pos, f"special stop {lbl}", price, state):
+            log(f"SPECIAL {symbol}: fell to {margin:+.0f}% margin (<= {floor:+.0f}%) -> closed IN-LOOP ({lbl})")
             return True
     return False
 
