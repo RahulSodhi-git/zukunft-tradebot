@@ -32,8 +32,8 @@ jobs:
             git reset --hard origin/main
             echo ">> compile-checking"
             python3 -m py_compile bot.py app.py recorder.py strategies.py trader/*.py pages/*.py
-            echo ">> restarting services"
-            sudo systemctl restart vivek-bot tradebot vivek-recorder
+            echo ">> restarting services (try-restart bot = never auto-start a stopped bot)"
+            sudo systemctl try-restart vivek-bot; sudo systemctl restart tradebot vivek-recorder
             echo ">> DEPLOYED $(git rev-parse --short HEAD) at $(date "+%F %T")"
             systemctl is-active vivek-bot tradebot vivek-recorder | paste -sd" "
           '
