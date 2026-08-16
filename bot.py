@@ -32,6 +32,11 @@ LOSS_TIMES = {}    # coin -> [epoch of each losing close]; N losses within loss_
 LAST_CLOSE = {}    # coin -> (epoch_closed, timeframe) for the short re-entry cooldown
 RECENT_OPENS = []  # timestamps of recent opens (spreads new trades out over time)
 LAST_NORMAL_CLOSE = [0.0]  # epoch of the most recent NORMAL-trade close -> global 'rest' timer
+SPECIAL_TP_LOCK = {}       # coin -> epoch of a +100% special TP; blocks re-entry (both dirs) for 24h
+SPECIAL_TP_FILE = "special_tp_lock.json"   # persisted so the 24h lock survives bot restarts
+MIN_CAPITAL = 100.0        # dashboard 'Trading Capital' floor ($; below this, per-coin min-notional bites)
+CAPITAL_FILE = "capital_state.json"        # persists the allocated slice (base + reserved untouched $)
+UI_SETTINGS_FILE = "ui_settings.json"      # dashboard settings (max_coins, trading_capital)
 
 
 def _coin_banned(symbol, r):
@@ -57,15 +62,59 @@ def _can_open_now(r):
 
 
 def _open_size(t, r, cap_now):
-    """Size the NEXT trade: 10% of total capital, but NEVER more than the free margin actually
-    available on the exchange. So once the wallet is nearly full, the last trade just takes
-    whatever is left — instead of the whole order failing with 'margin insufficient' (-2019)."""
-    want = min(cap_now * r.get("trade_pct_of_capital", 0.10), r.get("max_usdt_per_trade", 500))
+    """Size the NEXT trade: a fixed % (trade_pct_of_capital) of the CAPITAL BASE — no fixed $-per-trade
+    cap, so sizing is purely proportional to whatever capital is allocated. Still capped by the free
+    margin actually available on the exchange, so the last trade just takes whatever is left instead of
+    failing with 'margin insufficient' (-2019)."""
+    want = cap_now * r.get("trade_pct_of_capital", 0.10)      # pure % of the allocated capital (no $ cap)
     try:
         avail = float(t.fut.futures_account()["availableBalance"]) * 0.97   # 3% buffer for fees/slippage
     except Exception:
         avail = want
     return round(max(0.0, min(want, avail)), 2)
+
+
+def _capital_now(t, fallback):
+    """The capital base the bot sizes off. If a Trading Capital is set on the dashboard
+    (ui_settings.json -> trading_capital), the bot trades ONLY that slice and COMPOUNDS it with its own
+    realised P&L, leaving the rest of the wallet untouched: at set-time it reserves (wallet - slice), then
+    allocation = current wallet - reserved. So the bot's profits grow the slice, its losses shrink it, and
+    the reserved remainder is never traded. Blank/below $100 -> the FULL wallet balance is used (which
+    already compounds). Never returns more than the wallet holds. Only the trading rules' capital *base*
+    changes here — every %-based rule (10%/trade, leverage, stops, slots) is applied unchanged."""
+    try:
+        wallet = float(t.futures_balance().get("USDT", 0) or 0.0)
+    except Exception:
+        wallet = 0.0
+    entered = None
+    try:
+        if os.path.exists(UI_SETTINGS_FILE):
+            v = json.load(open(UI_SETTINGS_FILE)).get("trading_capital")
+            entered = float(v) if v not in (None, "", 0, "0", 0.0) else None
+    except Exception:
+        entered = None
+    if not entered or entered < MIN_CAPITAL:             # blank / below floor -> full wallet
+        if os.path.exists(CAPITAL_FILE):
+            try: os.remove(CAPITAL_FILE)                 # clear any stale allocation
+            except Exception: pass
+        return wallet or fallback
+    st = {}
+    if os.path.exists(CAPITAL_FILE):
+        try: st = json.load(open(CAPITAL_FILE))
+        except Exception: st = {}
+    if st.get("base") != entered:                        # first set OR the user changed the amount
+        if wallet <= 0 or entered > wallet:              # can't allocate more than is in the wallet
+            log(f"Trading Capital {entered:.0f} USDT exceeds wallet {wallet:.2f} -> using full wallet")
+            if os.path.exists(CAPITAL_FILE):
+                try: os.remove(CAPITAL_FILE)
+                except Exception: pass
+            return wallet or fallback
+        st = {"base": entered, "reserved": round(max(0.0, wallet - entered), 2), "set_at": time.time()}
+        try: json.dump(st, open(CAPITAL_FILE, "w"))
+        except Exception as e: log(f"capital_state save failed: {e}")
+        log(f"Trading Capital = {entered:.0f} USDT | reserving {st['reserved']:.2f} USDT of the wallet "
+            f"untouched | this slice compounds with the bot's P&L")
+    return round(max(0.0, wallet - float(st.get("reserved", 0.0))), 2)   # compounds up/down with P&L
 
 _TF_MIN = {"1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "2h": 120,
            "4h": 240, "6h": 360, "8h": 480, "12h": 720, "1d": 1440, "3d": 4320, "1w": 10080}
@@ -76,10 +125,44 @@ def _on_cooldown(symbol, r):
     info = LAST_CLOSE.get(symbol)
     if not info:
         return False
-    closed_at, tf = info
+    closed_at, tf = info[0], info[1]
+    won = info[2] if len(info) > 2 else False
     cooldown_min = max(r.get("reentry_cooldown_min", 30),
                        _TF_MIN.get(tf, 240) * r.get("reentry_cooldown_factor", 1.0))
+    if won:                                # after a WINNING close, wait longer -> don't re-chase the
+        cooldown_min = max(cooldown_min,   # coin's reversal (validated: 0-6h post-win re-entry loses).
+                           r.get("reentry_after_win_hours", 6) * 60)
     return (time.time() - closed_at) < cooldown_min * 60
+
+
+def _load_special_tp_lock():
+    """Load the persisted +100%-TP lockout map on startup so the 24h block survives restarts."""
+    global SPECIAL_TP_LOCK
+    try:
+        if os.path.exists(SPECIAL_TP_FILE):
+            SPECIAL_TP_LOCK = {k: float(v) for k, v in json.load(open(SPECIAL_TP_FILE)).items()}
+    except Exception:
+        SPECIAL_TP_LOCK = {}
+
+
+def _mark_special_tp(symbol):
+    """A special just booked +100% margin -> lock this coin out of new specials (both directions)."""
+    SPECIAL_TP_LOCK[symbol] = time.time()
+    try:
+        json.dump(SPECIAL_TP_LOCK, open(SPECIAL_TP_FILE, "w"))
+    except Exception as e:
+        log(f"special TP lock save failed ({symbol}): {e}")
+
+
+def _special_tp_locked(symbol, r):
+    """True if this coin booked a +100% special TP within the last special_tp_cooldown_hours (default
+    24h) -> no new special entry, EITHER direction (the climax move is exhausted; backtest showed both
+    same-direction re-entry and the opposite fade lose). Set special_tp_cooldown_hours=0 to disable."""
+    hrs = float(r.get("special_tp_cooldown_hours", 24))
+    if hrs <= 0:
+        return False
+    ts = SPECIAL_TP_LOCK.get(symbol)
+    return ts is not None and (time.time() - ts) < hrs * 3600
 
 
 def _excluded(symbol, r):
@@ -185,12 +268,27 @@ def _record_close(pos, symbol, exit_price, reason, t=None):
             if pnl_usd is None:
                 pnl_usd = last                              # genuine ~$0 close, or exchange unreachable
         price_move = (exit_price / entry - 1) * 100 * side
+        # SANITY GUARD: on ISOLATED margin a trade can lose at most its margin. A realized figure far
+        # outside [-margin, +5x margin] is an EXCHANGE GLITCH (e.g. a bad-price stop fill on testnet) —
+        # fall back to the price-based P&L (the real move), so ONE bad print can never poison the stats
+        # or the ledger. Logged loudly and the row is tagged so it's auditable.
+        if pnl_usd is not None and margin > 0 and (pnl_usd < -margin * 1.05 or pnl_usd > margin * 5):
+            price_pnl = round(price_move / 100 * lev * margin, 2)                # $ implied by the price
+            price_pnl = max(-round(margin, 2), min(price_pnl, round(margin * 5, 2)))
+            log(f"{symbol}: exchange realized P&L {pnl_usd:.2f} is impossible for {margin:.2f} isolated "
+                f"margin -> GLITCH, recording price-based {price_pnl:.2f} instead")
+            pnl_usd = price_pnl
+            reason = f"{reason} [glitch-corrected]"
         pnl_pct = round(pnl_usd / margin * 100, 2) if (pnl_usd is not None and margin > 0) else ""
         # win/loss for the ban: prefer the real $; fall back to price-vs-entry if the fetch failed
         loss = (pnl_usd < 0) if pnl_usd is not None else ((exit_price / entry - 1) * side * lev < 0)
         if loss:
             _record_loss(symbol)
-        LAST_CLOSE[symbol] = (time.time(), pos.get("timeframe", "4h"))   # short re-entry cooldown
+        LAST_CLOSE[symbol] = (time.time(), pos.get("timeframe", "4h"), not loss)  # re-entry cooldown + won flag
+        if pos.get("special") and str(reason).startswith("special TP"):   # +100% climax booked
+            _mark_special_tp(symbol)                          # 24h lockout (both dirs), survives restarts
+            log(f"{symbol}: +100% special TP -> locked out of new specials (both directions) "
+                f"for the special_tp_cooldown_hours window")
         if not pos.get("special") and not pos.get("news"):    # a NORMAL trade closed -> start the rest
             LAST_NORMAL_CLOSE[0] = time.time()
         pnl_txt = f"{pnl_usd:+.2f} USDT ({pnl_pct:+.1f}% on margin)" if pnl_usd is not None else "see exchange"
@@ -291,9 +389,14 @@ def watch_positions(t, r, state):
             old_peak = pos.get("peak", pos["entry"])
             stop, armed, peak = _trail_level(pos, price, r)
             side = pos["side"]
-            # only the TRAILING exit here - the 20% hard stop is a real order on the exchange
+            hard = pos.get("sl")                 # the -20%-of-margin disaster floor (set at entry)
             if armed and (price <= stop if side > 0 else price >= stop):
                 _safe_close(t, sym, pos, "trailing-stop", price, state)   # Fix #1: close then log
+            # HARD FLOOR enforced IN-LOOP every 1s — independent of `armed` and of the exchange stop
+            # (which can silently fail to place / -4130). Mirrors the special floor so a normal can NEVER
+            # drift past -20% margin between the slow (~120s) cycles.
+            elif hard is not None and (price <= hard if side > 0 else price >= hard):
+                _safe_close(t, sym, pos, "hard stop -20% margin", price, state)
             elif peak != old_peak:
                 save_state(state)                # remember the new high water mark
         except Exception as e:
@@ -340,7 +443,10 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
 
         if peak != old_peak:
             save_state(state)
-        reason = "trailing-stop" if hit else ("signal-flip" if flipped else None)
+        if hit:                                 # armed -> trailing exit; not armed -> the -20% hard floor
+            reason = "trailing-stop" if armed else "hard stop -20% margin"
+        else:
+            reason = "signal-flip" if flipped else None
         if reason:
             _safe_close(t, symbol, pos, reason, price, state)   # Fix #1: close & verify, then log
         else:
@@ -410,7 +516,13 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                         return
                 if r.get("normal_require_oi_rising", False):   # OI-rising gate (fresh money behind the move)
                     rising = t.oi_rising(symbol, r.get("oi_gate_pct", 2.0), r.get("oi_gate_lookback_min", 45))
-                    if rising is False:                    # None (data unavailable) -> fail-open, allow
+                    if rising is None and r.get("oi_fail_closed", True):   # data unavailable -> FAIL-CLOSED
+                        log(f"{symbol}: OI data unavailable after retry -> skip "
+                            f"(fail-closed: no OI confirmation, no trade)")
+                        note(f"Skipped {_coin(symbol)} - couldn't confirm open interest (data unavailable), "
+                             f"and we never trade without OI confirmation.")
+                        return
+                    if rising is False:
                         log(f"{symbol}: OI not rising >= {r.get('oi_gate_pct', 2.0)}% in "
                             f"{r.get('oi_gate_lookback_min', 45)}m -> skip (no fresh money)")
                         note(f"Skipped {_coin(symbol)} - open interest isn't rising, so there's no fresh "
@@ -601,7 +713,8 @@ def _special_candidates(r, seen, state):
             and (not cps or o["symbol"] in cps)          # drop tokenized stocks / metals / indices
             and not _excluded(o["symbol"], r)            # do-not-trade list (majors / metals / stocks)
             and not _coin_banned(o["symbol"], r)         # Fix #2: 2 losses in 24h -> banned
-            and not _on_cooldown(o["symbol"], r)]
+            and not _on_cooldown(o["symbol"], r)         # short (~60m) re-entry cooldown
+            and not _special_tp_locked(o["symbol"], r)]  # 24h lockout after a +100% TP (both dirs)
 
 
 def _special_leverage(symbol, r):
@@ -648,12 +761,15 @@ def _open_special_trade(t, symbol, direction, usdt, r, state, reason):
                          "reason": reason[:160],
                          "stop_placed": "placed" in str(stops)}
         save_state(state)
+        ladder = r.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50]])   # build the text FROM config
+        ladder_txt = ", ".join(f"{tr:g}->{'BE' if sl == 0 else format(sl, 'g')}" for tr, sl in ladder)
+        ladder_note = ", ".join(f"+{tr:g}%->{'break-even' if sl == 0 else f'+{sl:g}%'}" for tr, sl in ladder)
         log(f"SPECIAL {symbol} {'LONG' if direction > 0 else 'SHORT'} {usdt}USDT {lev}x | "
             f"hard stop -{sl_pct:.1f}%px (=-{stop_margin:.0f}% margin) @ {sl:.6g} | "
-            f"ladder 25->BE, 50->25, 75->50, 90->75 | full TP +{tgt_margin:.0f}% margin | {reason[:50]}")
+            f"ladder {ladder_txt} | full TP +{tgt_margin:.0f}% margin | {reason[:50]}")
         note(f"Opened a SPECIAL {'LONG' if direction > 0 else 'SHORT'} trade on {_coin(symbol)} at "
              f"{price:.6g} ({lev}x), because - {reason}. Hard stop -{stop_margin:.0f}% of margin. As profit "
-             f"grows the stop ladders up: +25%->break-even, +50%->+25%, +75%->+50%, +90%->+75%, and it "
+             f"grows the stop ladders up: {ladder_note}, and it "
              f"books the whole trade at +{tgt_margin:.0f}% profit on margin.")
         return True
     except guards.RiskError as e:
@@ -680,7 +796,11 @@ def _do_special_trades(t, r, state, cap_now, seen, total_cap):
             continue
         if r.get("special_require_oi_rising", False):   # OI-rising gate — fresh money must back the move
             rising = t.oi_rising(c["symbol"], r.get("oi_gate_pct", 2.0), r.get("oi_gate_lookback_min", 45))
-            if rising is False:                  # None (data unavailable) -> fail-open, allow
+            if rising is None and r.get("oi_fail_closed", True):   # data unavailable -> FAIL-CLOSED
+                log(f"special skip {c['symbol']}: OI data unavailable after retry "
+                    f"(fail-closed: no OI confirmation, no trade)")
+                continue
+            if rising is False:
                 log(f"special skip {c['symbol']}: OI not rising >= {r.get('oi_gate_pct', 2.0)}% "
                     f"in {r.get('oi_gate_lookback_min', 45)}m (no fresh money)")
                 continue
@@ -716,7 +836,7 @@ def _special_manage_stop(t, symbol, pos, price, r, state):
     slow cycle. Returns True if it CLOSED the trade.
 
     Ladder — as PEAK profit-on-margin climbs, the stop ratchets UP (never down):
-        peak +25% -> stop break-even | +50% -> +25% | +75% -> +50% | +90% -> +75% | +100% -> full close.
+        peak +25% -> stop break-even | +50% -> +25% | +75% -> +50% | +100% -> full close.
     Below the first rung, the -20%-of-margin hard stop (a real exchange order) is the floor.
 
     The stop is ENFORCED IN-LOOP — the bot closes the trade itself the moment price crosses the rung.
@@ -735,19 +855,21 @@ def _special_manage_stop(t, symbol, pos, price, r, state):
             return True
         return False
     # 2) current ladder stop (in margin) = the highest rung the PEAK has reached
-    ladder = r.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50], [90, 75]])
+    ladder = r.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50]])
     stop_margin, rung = None, 0
     for i, (trig, sl) in enumerate(ladder, start=1):
         if peak >= trig:
             stop_margin, rung = sl, i
-    # 3) a NEW rung reached -> push the exchange stop up (offline backstop) + diary
+    # 3) a NEW rung reached -> the ladder floor is enforced IN-LOOP (section 4) by a reduceOnly market
+    #    close. We deliberately do NOT move the exchange stop each rung: replacing a closePosition stop
+    #    fails on testnet with -4130 (and the cancel/replace could leave the position stopless). The
+    #    ORIGINAL -20% floor stop placed at entry stays untouched as the OFFLINE backstop; the 1s in-loop
+    #    guard closes at the laddered level while the bot is up.
     if rung > pos.get("rung", 0):
         pos["rung"] = rung
-        sl_price = pos["entry"] * (1 + (stop_margin / lev) / 100 * pos["side"])
-        lbl = "break-even" if stop_margin == 0 else f"+{stop_margin:.0f}% margin"
-        _special_set_stop(t, symbol, pos, state, sl_price, lbl)
         save_state(state)
-        log(f"SPECIAL {symbol}: peak +{peak:.0f}% margin -> ladder stop now {lbl}")
+        lbl = "break-even" if stop_margin == 0 else f"+{stop_margin:.0f}% margin"
+        log(f"SPECIAL {symbol}: peak +{peak:.0f}% margin -> ladder stop now {lbl} (enforced in-loop)")
         note(f"{_coin(symbol)} special reached +{peak:.0f}% profit on margin -> stop laddered up to {lbl}.")
     # 4) ENFORCE the stop IN-LOOP (reliable; independent of the exchange order, which can silently fail
     #    to place on thin coins / -4130). CRITICAL: this now includes the -20% HARD FLOOR at rung 0 —
@@ -802,7 +924,7 @@ def _manage_special(t, symbol, r, state):
     tag = "LONG" if side > 0 else "SHORT"
     rung = pos.get("rung", 0)
     peak = pos.get("peak_margin", move * lev)
-    ladder = r.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50], [90, 75]])
+    ladder = r.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50]])
     stop_lbl = "-20% (hard)" if rung == 0 else ("BE" if ladder[rung - 1][1] == 0 else f"+{ladder[rung-1][1]:.0f}%")
     log(f"HOLD SPECIAL {symbol} {tag} @ {price:.6g} | {move*lev:+.0f}% margin (peak +{peak:.0f}%) "
         f"| stop {stop_lbl} | age {age_h:.1f}h")
@@ -836,6 +958,7 @@ def run_auto(capital, max_coins=None):
     plus a separate extra slot for news-driven trades."""
     from autobot import scan_and_rank, UNIVERSE
     t = BinanceTrader()
+    _load_special_tp_lock()                            # restore the 24h +100%-TP lockouts across restart
     try:                                               # keep bot.pid == the live process so the
         open("bot.pid", "w").write(str(os.getpid()))   # dashboard shows 'running' (bot is a service now)
     except Exception:
@@ -847,18 +970,23 @@ def run_auto(capital, max_coins=None):
     news_slots = r.get("news_slots", 1)
     spec_slots = r.get("special_slots", 2)
     pct = r.get("trade_pct_of_capital", 0.10)
-    try:                                               # show the REAL wallet balance, not the CLI fallback
-        start_bal = t.futures_balance().get("USDT", 0) or capital
+    try:                                               # the CAPITAL BASE: allocated slice or full wallet
+        start_bal = _capital_now(t, capital)
     except Exception:
         start_bal = capital
-    log(f"AUTO BOT START | balance {start_bal:.0f} USDT | {pct*100:.0f}% per trade (~{start_bal*pct:.0f} USDT, "
+    log(f"AUTO BOT START | capital {start_bal:.0f} USDT | {pct*100:.0f}% per trade (~{start_bal*pct:.0f} USDT, "
         f"capped by free margin) | {total_cap} slots = {reg_slots} normal + {spec_slots} special (specials first) | "
         f"{'TESTNET (fake money)' if t.testnet else 'LIVE (REAL money)'} | check every {interval}s")
+    _lad = r.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50]])           # describe FROM config
+    _be = _lad[0][0] if _lad else 25                                             # peak% at which stop -> BE
+    _slo, _shi = r.get("special_leverage_min", 5), r.get("special_leverage_max", 10)
+    _sstop, _stgt = r.get("special_stop_margin_pct", 20), r.get("special_target_margin_pct", 100)
+    _nlev, _nstop = r.get("normal_max_leverage", 5), r.get("stop_loss_pct", 20)
     note(f"--- Bot started. Wallet balance {start_bal:.0f} USDT, using {pct*100:.0f}% per trade "
          f"(~{start_bal*pct:.0f} USDT each, and the last trade takes whatever balance is left), "
-         f"{total_cap} slots total: {spec_slots} special momentum trades (funded FIRST, 5-10x, stop at "
-         f"-20% of margin, full close at +100% of margin, break-even stop after +50%) and {reg_slots} "
-         f"normal strategy trades (auto 1-5x, -20% margin stop, trailing stop with a break-even clamp). "
+         f"{total_cap} slots total: {spec_slots} special momentum trades (funded FIRST, {_slo:g}-{_shi:g}x, stop at "
+         f"-{_sstop:g}% of margin, full close at +{_stgt:g}% of margin, break-even stop after +{_be:g}%) and {reg_slots} "
+         f"normal strategy trades (auto 1-{_nlev:g}x, -{_nstop:g}% margin stop, trailing stop with a break-even clamp). "
          f"No news trades. On {'TESTNET (fake money)' if t.testnet else 'LIVE money'}. "
          f"Only trading normal when trend strength (ADX) is at least {r.get('min_adx', 0)}. "
          f"Watching open trades every {r.get('watch_interval_seconds', 1)}s, "
@@ -871,14 +999,10 @@ def run_auto(capital, max_coins=None):
         try:
             r = rules()
             coins = r.get("allowed_symbols") or None       # empty list -> dynamic all-coins scan
-            # CAPITAL = the LIVE futures wallet balance. Each trade WANTS 10% of it, but is capped
-            # at the FREE margin available, so the last trade simply takes whatever is left (never
-            # fails with -2019). Special trades are funded FIRST, so they always get priority.
-            try:
-                live_bal = t.futures_balance().get("USDT", 0)
-            except Exception:
-                live_bal = 0
-            cap_now = live_bal or capital                  # fall back to the CLI value if the fetch fails
+            # CAPITAL BASE = the dashboard 'Trading Capital' slice (compounding) if set, else the full
+            # LIVE wallet balance. Each trade WANTS 10% of it, capped at the FREE margin available, so the
+            # last trade simply takes whatever is left (never fails with -2019). Specials are funded FIRST.
+            cap_now = _capital_now(t, capital)             # allocated slice (compounds) or full wallet
             min_usdt = r.get("min_trade_usdt", 5.0)
             nominal = _open_size(t, r, cap_now)            # size for the (rare) re-open inside manage
             # 1) manage every open position (regular + special) — isolate each coin

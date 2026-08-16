@@ -52,6 +52,11 @@ def request_close(sym):
         return False
 
 st.set_page_config(page_title="Vivek Trading Bot", page_icon="🤖", layout="wide")
+try:                                            # live auto-refresh ~every 3s (non-blocking clean rerun)
+    from streamlit_autorefresh import st_autorefresh
+    st_autorefresh(interval=10000, key="dash_autorefresh")
+except Exception:
+    pass
 st.markdown("""<style>
 .scard{background:#f5f7fa;border:1px solid #e6e9ef;border-radius:12px;padding:.7rem .9rem}
 .scard .lbl{color:#667085;font-size:12px}.scard .val{font-size:20px;font-weight:500;margin-top:.1rem}
@@ -146,8 +151,9 @@ except Exception:
 c2, c3, c4 = st.columns([2, 1, 1])
 max_coins = c2.slider("🪙 Max coins", 1, 10, int(_cfg.get("max_coins", 5)))
 if int(max_coins) != _cfg.get("max_coins"):
-    try:                                    # save any change so all users stay in sync (last change wins)
-        json.dump({"max_coins": int(max_coins)}, open(SETTINGS, "w"))
+    try:                                    # merge-save so we never wipe trading_capital (last change wins)
+        _cfg["max_coins"] = int(max_coins)
+        json.dump(_cfg, open(SETTINGS, "w"))
     except Exception:
         pass
 running = bot_is_running()
@@ -180,6 +186,22 @@ def fnum(v):
         return f"{v:.6g}"
     except Exception:
         return "—"
+
+
+def _dur(secs):
+    """Human-friendly duration a trade has been open, e.g. '3h 12m' or '2d 4h'."""
+    try:
+        secs = max(0, int(secs))
+    except Exception:
+        return "—"
+    d, rem = divmod(secs, 86400)
+    h, rem = divmod(rem, 3600)
+    m = rem // 60
+    if d:
+        return f"{d}d {h}h"
+    if h:
+        return f"{h}h {m}m"
+    return f"{m}m"
 
 
 # ---------- live dashboard (auto-refresh) ----------
@@ -233,6 +255,41 @@ def dashboard():
         banner = st.warning if side != "keys" else st.error
         extra = f" (showing last-known data from {stale_ts})" if stale_ts else ""
         banner(f"{emoji} {msg}{extra}")
+
+    # ---- capital allocation: SIDEBAR FORM (robust — holds its value + submit through auto-refresh) ----
+    try:
+        _capcfg = json.load(open(SETTINGS))
+    except Exception:
+        _capcfg = {}
+    _cur_cap = float(_capcfg.get("trading_capital") or 0)
+    _wal = float(balance) if balance is not None else None
+    _active = f"${_cur_cap:,.0f} slice (compounding)" if _cur_cap >= 100 else "full wallet balance"
+    st.sidebar.markdown("### 💰 Trading capital")
+    st.sidebar.caption(f"Currently using: **{_active}**. 0 = full wallet; a set amount "
+                       "(min $100, ≤ your wallet) trades only that slice and compounds.")
+    st.session_state.setdefault("cap_amount", _cur_cap)         # init once; persists across refreshes
+    with st.sidebar.form("cap_form", clear_on_submit=False):
+        _new_cap = st.number_input("Amount to trade (USDT), 0 = full wallet", min_value=0.0,
+                                   step=50.0, format="%.0f", key="cap_amount")
+        _save = st.form_submit_button("💾 Save capital", use_container_width=True)
+    if _save:
+        if _new_cap and 0 < _new_cap < 100:
+            st.sidebar.error("Minimum is $100 (or 0 for full wallet).")
+        elif _new_cap and _wal is not None and _new_cap > _wal + 1e-6:
+            st.sidebar.error(f"You entered ${_new_cap:,.0f}, but your Futures wallet holds ${_wal:,.2f} USDT. "
+                             "The amount must already be in your wallet.")
+        else:
+            _capcfg["trading_capital"] = float(_new_cap) if _new_cap >= 100 else 0
+            try:
+                json.dump(_capcfg, open(SETTINGS, "w"))
+                if _capcfg["trading_capital"]:
+                    st.sidebar.success(f"Saved — the bot will trade with ${_capcfg['trading_capital']:,.0f} "
+                                       "(compounding). Takes effect within ~2 min.")
+                else:
+                    st.sidebar.success("Saved — full wallet balance will be used as capital.")
+            except Exception as e:
+                st.sidebar.error(f"Save failed: {e}")
+
     meta = {}                                   # coin -> strategy (labels only, from the bot's action log)
     if HIST.exists():
         try:
@@ -274,6 +331,10 @@ def dashboard():
         sl = stt.get("sl", entry * (1 - 0.20 * side))
         strat = stt.get("strategy", "—")
         lev = stt.get("leverage", 1)
+        # margin actually committed to this trade, and how long it's been open
+        margin_used = stt.get("size") or (abs(amt * entry) / lev if lev else abs(amt * entry))
+        _oe = stt.get("open_epoch")
+        open_for = _dur(time.time() - float(_oe)) if _oe else "—"
         # ---- PEAK: normal trades track the price high-water mark; SPECIALS track it in MARGIN
         # (peak_margin). Using the stale price 'peak' for specials made the display follow price DOWN. ----
         peak_price = stt.get("peak", entry)
@@ -287,13 +348,14 @@ def dashboard():
         col = "#178a3a" if pl >= 0 else "#c0392b"
         # ---- middle field ----
         if stt.get("special"):
-            ladder = rules.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50], [90, 75]])
+            ladder = rules.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50]])
             tgt_m = rules.get("special_target_margin_pct", 100)
+            sp_stop = rules.get("special_stop_margin_pct", 20)     # -X% hard floor (from config, not hardcoded)
             rung = int(stt.get("rung") or 0)
-            if rung <= 0:                                          # still on the -20% hard stop
+            if rung <= 0:                                          # still on the hard-floor stop
                 eff_sl = sl
                 nxt = ladder[0][0] if ladder else 25
-                mid = (f'🔒 stop -20% margin &middot; ladders up at +{nxt:g}% '
+                mid = (f'🔒 stop -{sp_stop:g}% margin &middot; ladders up at +{nxt:g}% '
                        f'&middot; full close +{tgt_m:g}% margin')
             else:                                                 # ladder engaged -> stop moved up
                 cur_stop = ladder[rung - 1][1]                    # 0 = break-even, else +25/50/75
@@ -336,6 +398,7 @@ def dashboard():
             f'<span class="sub" style="display:block;margin:0;font-size:11px">price {pl:+.1f}%</span></span></div>'
             f'<div class="sub">enter {fnum(entry)} &middot; now {fnum(mark)} &middot; stoploss {sl_txt} '
             f'&middot; {mid} &middot; peak {peak_profit:+.1f}% &middot; lev {lev}x</div>'
+            f'<div class="sub">margin ${margin_used:,.2f} &middot; open for {open_for}</div>'
             f'<div class="track"><div class="eline" style="left:66.7%"></div>'
             f'<div class="dot" style="left:{posp:.0f}%;background:{col}"></div></div></div>')
         ccol, xcol = st.columns([18, 1])
@@ -409,9 +472,16 @@ def dashboard():
     st.markdown('<div class="h">📖 What the bot did <span class="sub">(plain English)</span></div>',
                 unsafe_allow_html=True)
     if DIARY.exists():
-        lines = [ln for ln in DIARY.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+        # only ACTUAL trades (opens & closes) — skips/cooldown/ladder chatter would clutter this view
+        lines = []
+        for ln in DIARY.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not ln.strip():
+                continue
+            _, _, what = ln.partition("  ")
+            if what.startswith(("Opened", "Closed", "Force-closed")):
+                lines.append(ln)
         rows = ""
-        for ln in reversed(lines[-400:][-25:]):
+        for ln in reversed(lines[-25:]):
             when, _, what = ln.partition("  ")
             c = "#178a3a" if "Opened" in what or "PROFIT" in what else (
                 "#c0392b" if "LOSS" in what else "#98a2b3")
@@ -502,7 +572,7 @@ def dashboard():
         who = {"binance": "Binance's side (transient)", "keys": "API keys/permissions",
                "unknown": "a connection issue"}.get(side, "a connection issue")
         st.caption(f"(live account data unavailable — cause: {who}. Raw: {str(err)[:160]})")
-    st.caption("↻ Auto-refreshes every 20 seconds")
+    st.caption("↻ Auto-refreshes every 10 seconds")
 
 
 if not can_trade and PIN:

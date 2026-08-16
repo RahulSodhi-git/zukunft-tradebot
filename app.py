@@ -10,7 +10,7 @@ from backtest import run
 st.set_page_config(page_title="Vivek Trading Bot", page_icon="📊", layout="wide")
 
 st.title("📊 Vivek Trading Bot")
-st.caption("Backtest 28 long/short + leverage strategies on real Binance data — returns are NET (after ~0.05%/side Binance fees). "
+st.caption(f"Backtest {len(STRATEGIES)} long/short + leverage strategies on real Binance data — returns are NET (after ~0.05%/side Binance fees). "
            "See the 🤖 Auto Bot page to trade automatically.")
 
 

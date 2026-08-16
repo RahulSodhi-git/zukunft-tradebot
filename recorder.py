@@ -30,8 +30,12 @@ STATUS = os.path.join(DATA, "recorder_status.json")
 FAPI = "https://fapi.binance.com"
 CB = "https://api.coinalyze.net/v1"
 EXCLUDE = {"BTC", "ETH", "BNB", "SOL", "XRP", "BCH", "LTC", "ADA", "TRX", "DOGE", "TON", "DOT"}
+MIN_VOL = 5e6           # $5M 24h floor — low enough to catch movers when they spike into tradeable range
+MAX_COINS = 200         # track the top-N crypto-perps by volume (bounds OI-cycle time + Coinalyze load)
+LIQ_CAP = 75            # Coinalyze liquidations: only the top-N by volume (the free tier can't do all 200)
 
-UNIV = set()            # Binance symbols we track
+UNIV = set()            # Binance symbols we track (OI, from Binance — cheap, all of them)
+UNIV_RANKED = []        # same coins but VOLUME-ORDERED, so liq can take the top-N (Coinalyze free-tier safe)
 CZMAP = {}              # Binance symbol -> Coinalyze symbol
 LAST_TS = {}            # Coinalyze symbol -> last liq bucket ts written (dedupe)
 state = {"started": None, "oi_samples": 0, "liq_buckets": 0, "coins": 0,
@@ -68,11 +72,21 @@ def ensure_headers():
 
 
 def universe():
+    """Top crypto-perps by 24h volume, matching the bot's tradeable set (contractType PERPETUAL,
+    underlyingType COIN/PREMARKET, USDT, TRADING) so the recorder tracks the SAME coins the bot can
+    actually trade — including the lower-volume movers the specials/normals pick, not just the top-70
+    blue-chips. Refreshed periodically, so a coin spiking into range gets picked up while it's active."""
     try:
+        info = sess.get(FAPI + "/fapi/v1/exchangeInfo", timeout=20).json()
+        crypto = {s["symbol"] for s in info.get("symbols", [])
+                  if s.get("contractType") == "PERPETUAL"
+                  and s.get("underlyingType") in ("COIN", "PREMARKET")
+                  and s.get("quoteAsset") == "USDT" and s.get("status") == "TRADING"}
         t = sess.get(FAPI + "/fapi/v1/ticker/24hr", timeout=20).json()
-        liq = sorted([x for x in t if x["symbol"].endswith("USDT") and float(x["quoteVolume"]) >= 50e6],
-                     key=lambda x: -float(x["quoteVolume"]))
-        return [x["symbol"] for x in liq if x["symbol"][:-4] not in EXCLUDE][:70]
+        ranked = sorted(((x["symbol"], float(x["quoteVolume"])) for x in t
+                         if x["symbol"] in crypto and float(x["quoteVolume"]) >= MIN_VOL
+                         and x["symbol"][:-4] not in EXCLUDE), key=lambda kv: -kv[1])
+        return [s for s, _ in ranked[:MAX_COINS]]
     except Exception:
         return []
 
@@ -111,10 +125,11 @@ def oi_loop():
     last_univ = 0.0
     while True:
         t0 = time.time()
-        if time.time() - last_univ > 3600:
+        if time.time() - last_univ > 1800:                     # refresh universe every 30 min
             syms = universe()
             if syms:
                 UNIV = set(syms)
+                UNIV_RANKED[:] = syms                           # volume-ordered, for the liq top-N cap
                 CZMAP = build_czmap(syms) or CZMAP
                 with _lock:
                     state["coins"] = len(syms)
@@ -129,7 +144,7 @@ def oi_loop():
                     n += 1
             except Exception:
                 pass
-            time.sleep(0.05)
+            time.sleep(0.03)                                   # ~200 coins still fit inside the 60s cycle
         with _lock:
             state["oi_samples"] += n
             state["last_oi"] = utc()
@@ -147,9 +162,12 @@ def liq_loop():
         return
     seed_last_ts()
     while True:
-        czs = [CZMAP[b] for b in sorted(UNIV) if b in CZMAP]
+        # only the top-N by volume -> the Coinalyze FREE tier can't handle all 200 (it errors, which
+        # used to crash this loop). OI still covers every coin; liquidations track the most-liquid set.
+        base = UNIV_RANKED[:LIQ_CAP] or sorted(UNIV)
+        czs = [CZMAP[b] for b in base if b in CZMAP]
         rev = {v: k for k, v in CZMAP.items()}
-        got, ok = 0, False
+        got, ok, err = 0, False, None
         for i in range(0, len(czs), 15):                       # batch symbols per request
             batch = czs[i:i + 15]
             try:
@@ -157,10 +175,17 @@ def liq_loop():
                              params={"api_key": COINALYZE_KEY, "symbols": ",".join(batch),
                                      "interval": "5min", "from": int(time.time()) - 7200,
                                      "to": int(time.time()), "convert_to_usd": "true"}, timeout=30).json()
-                ok = True
-            except Exception:
-                d = None
-            for row in (d or []):
+            except Exception as e:
+                d, err = None, f"{type(e).__name__}: {str(e)[:80]}"
+            if not isinstance(d, list):                        # error response (dict/str/rate-limit) -> skip
+                if d is not None:
+                    err = str(d)[:140]                         # capture the reason instead of crashing
+                time.sleep(1)
+                continue
+            ok = True
+            for row in d:
+                if not isinstance(row, dict):                  # be defensive about odd rows too
+                    continue
                 cz = row.get("symbol", "")
                 binsym = rev.get(cz, cz)
                 for h in row.get("history", []):
@@ -173,7 +198,7 @@ def liq_loop():
             time.sleep(1)
         with _lock:
             state["liq_buckets"] += got
-            state["coinalyze"] = "ok" if ok else "error"
+            state["coinalyze"] = "ok" if ok else (f"error: {err}" if err else "error")
             if got:
                 state["last_liq"] = utc()
         write_status()
@@ -182,7 +207,9 @@ def liq_loop():
 
 def main():
     ensure_headers()
-    UNIV.update(universe())
+    _syms = universe()
+    UNIV.update(_syms)
+    UNIV_RANKED[:] = _syms                                      # volume-ordered for the liq top-N
     CZMAP.update(build_czmap(list(UNIV)))
     with _lock:
         state["started"] = utc()

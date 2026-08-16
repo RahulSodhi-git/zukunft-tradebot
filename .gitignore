@@ -15,3 +15,11 @@ ui_settings.json
 # recorder collected data (large, not for git)
 data/
 recorder.log
+
+# local backups + deploy artifacts
+*.bak*
+deploy.log
+deploy_compile.err
+special_tp_lock.json
+close_requests.json
+*_backup_*

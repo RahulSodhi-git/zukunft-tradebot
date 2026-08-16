@@ -1,6 +1,7 @@
 {
   "trading_enabled": true,
-  "max_usdt_per_trade": 500,
+  "_max_usdt_per_trade_note": "Optional per-trade $ ceiling. 0 = NO cap (sizing is purely % of the allocated capital, so trades scale with capital). Set a positive value to re-impose a hard per-trade dollar cap.",
+  "max_usdt_per_trade": 0,
   "max_leverage": 10,
   "normal_max_leverage": 5,
   "stop_loss_pct": 20.0,
@@ -15,6 +16,8 @@
   "max_backtest_return_pct": 300,
   "reentry_cooldown_factor": 1.0,
   "reentry_cooldown_min": 30,
+  "_reentry_after_win_note": "After a WINNING close on a coin, block re-entry on it for this many hours (avoids re-chasing the reversal; backtest: 0-6h post-win re-entry loses). Losses keep the short reentry_cooldown_min. Set 0 to disable.",
+  "reentry_after_win_hours": 6,
   "volume_spike_low": 1.5,
   "volume_spike_high": 2.0,
   "volume_spike_boost": 1.5,
@@ -37,11 +40,13 @@
   "special_require_oi_rising": true,
   "normal_require_oi_rising": true,
   "normal_trend_filter": false,
+  "_oi_fail_closed_note": "When OI data can't be fetched (after 1 retry), FAIL CLOSED: skip the trade (never trade without OI confirmation). Set false to revert to the old fail-OPEN behaviour (trade anyway on OI outage).",
+  "oi_fail_closed": true,
   "open_batch_window_min": 30,
 
   "exclude_symbols": [
     "BTC", "ETH", "BNB", "SOL", "XRP", "BCH", "LTC", "ADA", "TRX", "DOGE", "TON", "DOT",
-    "XAU", "XAG", "XPT", "XPD", "XAT",
+    "XAU", "XAG", "XPT", "XPD", "XAT", "PAXG", "XAUT",
     "NVDA", "GOOGL", "MSTR", "TSLA", "AAPL", "META", "AMZN", "MSFT", "SOXL", "COIN"
   ],
 
@@ -63,6 +68,8 @@
   "_ladder_note": "Dropped the +90->+75 rung so near-peak winners run to +100% instead of being clipped at +75% (backtest: +65% vs current on the real post-OI specials). To REVERSE to the 4-rung ladder: set special_stop_ladder = [[25,0],[50,25],[75,50],[90,75]].",
   "special_stop_ladder": [[25, 0], [50, 25], [75, 50]],
   "special_runner_max_hold_hours": 72,
+  "_special_tp_cooldown_note": "After a special books the full +100% margin TP, that coin is a climax/exhaustion -> block ALL new special entries on it (BOTH directions) for this many hours. Backtest: same-dir re-entry ~breakeven-decaying, opposite fade -6.6% avg / 63% stop-out. Ladder stops (+75/50/25/BE) and the -20% floor do NOT trigger this. Set 0 to disable.",
+  "special_tp_cooldown_hours": 24,
   "special_vol_spike": 2.0,
   "special_scan_movers": 25,
   "special_min_volume": 50000000,

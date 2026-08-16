@@ -22,9 +22,9 @@ def check_order(symbol, usdt_amount, leverage=1):
     allowed = r.get("allowed_symbols") or []
     if allowed and symbol.upper() not in [s.upper() for s in allowed]:
         raise RiskError(f"{symbol} is not in allowed_symbols {allowed}.")
-    if usdt_amount > r.get("max_usdt_per_trade", 0):
-        raise RiskError(f"{usdt_amount} USDT exceeds max_usdt_per_trade "
-                        f"({r.get('max_usdt_per_trade')}).")
+    cap = r.get("max_usdt_per_trade", 0)           # optional per-trade $ ceiling; 0/absent = NO cap
+    if cap and usdt_amount > cap:                  # sizing is % of the allocated capital -> no fixed $ cap
+        raise RiskError(f"{usdt_amount} USDT exceeds max_usdt_per_trade ({cap}).")
     if leverage > r.get("max_leverage", 1):
         raise RiskError(f"{leverage}x exceeds max_leverage ({r.get('max_leverage')}x).")
     return True
