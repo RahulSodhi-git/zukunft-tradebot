@@ -144,11 +144,10 @@ else:
 
 # ---------- controls (settings persist to a shared file so EVERY user sees the same values) ----------
 SETTINGS = ROOT / "ui_settings.json"
-try:
-    _cfg = json.load(open(SETTINGS))
+try:                                        # 'open / max' display uses the REAL cap (always 10); no slider
+    max_coins = int(json.load(open(ROOT / "risk_rules.json")).get("max_concurrent_positions", 10))
 except Exception:
-    _cfg = {}
-max_coins = int(_cfg.get("max_coins", 5))   # slider removed — value kept only for the 'open / max' display
+    max_coins = 10
 c3, c4 = st.columns(2)
 running = bot_is_running()
 if can_trade and not running and c3.button("▶ Start", type="primary", use_container_width=True):
