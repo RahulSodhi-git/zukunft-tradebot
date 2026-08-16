@@ -148,14 +148,8 @@ try:
     _cfg = json.load(open(SETTINGS))
 except Exception:
     _cfg = {}
-c2, c3, c4 = st.columns([2, 1, 1])
-max_coins = c2.slider("🪙 Max coins", 1, 10, int(_cfg.get("max_coins", 5)))
-if int(max_coins) != _cfg.get("max_coins"):
-    try:                                    # merge-save so we never wipe trading_capital (last change wins)
-        _cfg["max_coins"] = int(max_coins)
-        json.dump(_cfg, open(SETTINGS, "w"))
-    except Exception:
-        pass
+max_coins = int(_cfg.get("max_coins", 5))   # slider removed — value kept only for the 'open / max' display
+c3, c4 = st.columns(2)
 running = bot_is_running()
 if can_trade and not running and c3.button("▶ Start", type="primary", use_container_width=True):
     if IS_SVC:                              # start the auto-restart service (survives dashboard restarts)
