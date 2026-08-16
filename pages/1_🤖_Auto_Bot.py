@@ -175,6 +175,23 @@ if running and c4.button("⏹ Stop", use_container_width=True):
         PID.unlink(missing_ok=True)
     st.rerun()
 
+# ---------- manual: push ALL data to the tardebotdata GitHub repo, then refresh ----------
+if can_trade and st.button("⬇️ Push all data to GitHub", use_container_width=True,
+                           help="Export every trade + all data to the tardebotdata repo as JSONL, then refresh."):
+    with st.spinner("Exporting & pushing to GitHub…"):
+        try:
+            res = subprocess.run([sys.executable, str(ROOT / "export_to_github.py")],
+                                 cwd=str(ROOT), capture_output=True, text=True, timeout=300)
+            _lines = (res.stdout or res.stderr).strip().splitlines()
+            if res.returncode == 0:
+                st.success("✅ " + (_lines[-1] if _lines else "Pushed to GitHub."))
+            else:
+                st.error("Push failed: " + (_lines[-1] if _lines else "unknown error"))
+        except Exception as e:
+            st.error(f"Push failed: {e}")
+    time.sleep(1.5)
+    st.rerun()
+
 
 def esc(x):
     return str(x)

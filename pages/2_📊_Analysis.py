@@ -15,6 +15,26 @@ st.title("📊 Analysis")
 st.caption("All profit/loss, history and balances below are read directly from Binance — the bot "
            "does not calculate any of it.")
 
+# ===== FRESH START: only count activity on/after the reset (2026-08-17). The full pre-reset history
+# is archived in the tardebotdata repo, so nothing is lost — this page just shows the clean new run. =====
+ANALYSIS_START = pd.Timestamp("2026-08-17")
+_closed30, _winrate = 0, None
+if HIST.exists():
+    try:
+        _h = pd.read_csv(HIST)
+        _h["ct"] = pd.to_datetime(_h["close_time"], errors="coerce")
+        _hp = pd.to_numeric(_h["pnl_usdt"], errors="coerce") if "pnl_usdt" in _h.columns else pd.Series(dtype=float)
+        _cut = max(ANALYSIS_START, pd.Timestamp.now() - pd.Timedelta(days=30))
+        _m = _h["ct"] >= _cut
+        _closed30 = int(_m.sum())
+        _winrate = (100 * (_hp[_m] > 0).mean()) if _closed30 else None
+    except Exception:
+        pass
+_c = st.columns(2)
+_c[0].metric("Closed trades (30d)", _closed30)
+_c[1].metric("Win rate (30d)", f"{_winrate:.0f}%" if _winrate is not None else "—")
+st.divider()
+
 # ---- pull real data from the exchange ----
 wallet, income = None, []
 try:
@@ -38,11 +58,13 @@ if "tranId" in inc.columns:
     inc = inc[~inc["tranId"].isin(GLITCH_TRAN_IDS)].copy()
 inc["dt"] = pd.to_datetime(inc["time"], unit="ms")
 inc["date"] = inc["dt"].dt.date
+inc = inc[inc["dt"] >= ANALYSIS_START].copy()      # fresh-start cutoff — ignore pre-reset data
 # TRADING income only — exclude deposits/withdrawals (TRANSFER), which aren't profit/loss
 TRADING = ["REALIZED_PNL", "COMMISSION", "FUNDING_FEE"]
 inc = inc[inc["type"].isin(TRADING)].copy()
 if inc.empty:
-    st.info("No trading income on the exchange yet in the last 30 days.")
+    st.info("No trades yet since the fresh start (2026-08-17). The daily and strategy tables below "
+            "will populate as the bot trades.")
     st.stop()
 
 
