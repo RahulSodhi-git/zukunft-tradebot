@@ -30,6 +30,12 @@ if not income:
     st.stop()
 
 inc = pd.DataFrame(income)
+# --- EXCLUDE known Binance glitch entries (by unique tranId) ---
+# 2026-08-13 11:14 UTC BLESSUSDT REALIZED_PNL of -39,356 USDT was an exchange glitch (next-largest
+# loss in 30d is only -$494). It shattered every total/graph on this page. Drop ONLY this exact id.
+GLITCH_TRAN_IDS = {10338169761628}
+if "tranId" in inc.columns:
+    inc = inc[~inc["tranId"].isin(GLITCH_TRAN_IDS)].copy()
 inc["dt"] = pd.to_datetime(inc["time"], unit="ms")
 inc["date"] = inc["dt"].dt.date
 # TRADING income only — exclude deposits/withdrawals (TRANSFER), which aren't profit/loss

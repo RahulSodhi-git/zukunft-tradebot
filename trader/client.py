@@ -176,7 +176,8 @@ class BinanceTrader:
                     break
                 for x in batch:
                     out.append({"type": x.get("incomeType", ""), "symbol": x.get("symbol", ""),
-                                "amount": float(x.get("income", 0) or 0), "time": int(x.get("time", 0))})
+                                "amount": float(x.get("income", 0) or 0), "time": int(x.get("time", 0)),
+                                "tranId": int(x.get("tranId", 0) or 0)})   # unique id -> lets us drop glitch entries
                 if len(batch) < 1000:
                     break
                 cur = int(batch[-1]["time"]) + 1
