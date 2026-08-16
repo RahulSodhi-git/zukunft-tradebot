@@ -60,7 +60,7 @@
   "special_enabled": true,
   "special_slots": 3,
   "special_leverage_min": 5,
-  "special_leverage_max": 10,
+  "special_leverage_max": 7,
   "special_vol_calm_pct": 1.0,
   "special_vol_wild_pct": 3.0,
   "special_stop_margin_pct": 20.0,
