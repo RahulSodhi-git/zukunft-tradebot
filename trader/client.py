@@ -1,5 +1,7 @@
 """Binance wrapper for spot + futures (testnet or live). One safe place that talks to Binance."""
+import math
 import time
+from decimal import Decimal
 
 import requests
 from binance.client import Client
@@ -53,14 +55,28 @@ class BinanceTrader:
         return self.spot.create_order(symbol=symbol.upper(), side=side.upper(),
                                       type="MARKET", quoteOrderQty=usdt_amount)
 
-    def _fut_qty(self, symbol, usdt_amount, leverage):
-        price = float(self.fut.futures_symbol_ticker(symbol=symbol.upper())["price"])
-        prec = 3
+    def _mkt_lot(self, symbol):
+        """(stepSize, minQty, maxQty) as strings for MARKET orders on this symbol. MARKET orders must
+        obey MARKET_LOT_SIZE (coarser than LOT_SIZE). Using quantityPrecision instead was the bug: it let
+        through fractional / oversized quantities that Binance rejects (-4023 step, -4005 max)."""
         for s in self.fut.futures_exchange_info()["symbols"]:
             if s["symbol"] == symbol.upper():
-                prec = s["quantityPrecision"]
-                break
-        return round((usdt_amount * leverage) / price, prec)
+                f = {ff["filterType"]: ff for ff in s["filters"]}
+                lot = f.get("MARKET_LOT_SIZE") or f.get("LOT_SIZE") or {}
+                return (lot.get("stepSize", "0.001"), lot.get("minQty", "0"), lot.get("maxQty", "9e18"))
+        return ("0.001", "0", "9e18")
+
+    def _fut_qty(self, symbol, usdt_amount, leverage):
+        """Coins for a (margin x leverage) notional, made VALID for the exchange: capped at the symbol's
+        max quantity and floored to its step size, so the order can't be rejected for size."""
+        price = float(self.fut.futures_symbol_ticker(symbol=symbol.upper())["price"])
+        step_s, min_s, max_s = self._mkt_lot(symbol)
+        step, mn, mx = float(step_s), float(min_s), float(max_s)
+        raw = min((usdt_amount * leverage) / price, mx)                 # never exceed the symbol max (-4005)
+        qty = math.floor(raw / step + 1e-9) * step if step > 0 else raw  # align DOWN to the step size (-4023)
+        decimals = max(0, -Decimal(step_s).normalize().as_tuple().exponent)
+        qty = round(qty, decimals)
+        return qty if qty >= mn else 0.0                               # below the symbol minimum -> skip
 
     def _set_isolated(self, symbol):
         """Force ISOLATED margin before opening, so a bad trade can only lose its OWN margin —
@@ -78,6 +94,8 @@ class BinanceTrader:
         self._set_isolated(symbol)                       # isolated margin: one trade can't drain the wallet
         self.fut.futures_change_leverage(symbol=symbol.upper(), leverage=leverage)
         qty = self._fut_qty(symbol, usdt_amount, leverage)
+        if qty <= 0:
+            raise ValueError(f"{symbol}: computed quantity below the exchange minimum — skipped")
         return self.fut.futures_create_order(symbol=symbol.upper(), side=side.upper(),
                                              type="MARKET", quantity=qty)
 
