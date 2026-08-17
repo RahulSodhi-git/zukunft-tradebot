@@ -789,10 +789,13 @@ def _do_special_trades(t, r, state, cap_now, seen, total_cap):
     if len(seen) > 1000:
         seen.clear()
     min_usdt = r.get("min_trade_usdt", 5.0)
+    tradable = t.tradable_symbols()              # only coins the CURRENT exchange lists (testnet now, live later)
     for c in _special_candidates(r, seen, state):
         if free <= 0:
             break
         if c["symbol"] in state:                 # never double-up on a coin
+            continue
+        if tradable and c["symbol"] not in tradable:   # not listed on this exchange -> would -1121; skip
             continue
         if r.get("special_require_oi_rising", False):   # OI-rising gate — fresh money must back the move
             rising = t.oi_rising(c["symbol"], r.get("oi_gate_pct", 2.0), r.get("oi_gate_lookback_min", 45))
@@ -1039,6 +1042,7 @@ def run_auto(capital, max_coins=None):
                                       spike_exclude=r.get("volume_spike_exclude"),
                                       min_adx=r.get("min_adx", 0))
                 save_recommendations(picks)          # publish live suggestions for the dashboard
+                _tradable = t.tradable_symbols()      # coins the CURRENT exchange lists (testnet now, live later)
                 for pick in picks:
                     if slots <= 0:
                         break
@@ -1049,6 +1053,8 @@ def run_auto(capital, max_coins=None):
                     if pick["symbol"] in state or pick["signal"] == 0:
                         continue
                     if _excluded(pick["symbol"], r):     # do-not-trade list backstop
+                        continue
+                    if _tradable and pick["symbol"] not in _tradable:   # not on THIS exchange -> -1121; skip
                         continue
                     usdt = _open_size(t, r, cap_now)     # 10% of capital, capped by free margin
                     if usdt < min_usdt:                  # wallet full -> nothing left for a normal trade

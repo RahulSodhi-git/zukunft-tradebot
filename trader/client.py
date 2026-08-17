@@ -48,6 +48,24 @@ class BinanceTrader:
                  "entry": float(p["entryPrice"]), "pnl": float(p["unRealizedProfit"])}
                 for p in self.fut.futures_position_information() if float(p["positionAmt"]) != 0]
 
+    def tradable_symbols(self):
+        """Symbols that exist and are TRADING on the exchange THIS client is connected to (testnet now,
+        live later). Cached 1h. Used to skip candidates the current exchange can't trade — fixes the
+        -1121 'Invalid symbol' errors on testnet, and auto-expands to the full catalogue on live (no
+        code change: it just re-asks whichever exchange the client is pointed at)."""
+        now = time.time()
+        cache = getattr(self, "_tradable_cache", None)
+        if cache and now - getattr(self, "_tradable_ts", 0) < 3600:
+            return cache
+        try:
+            syms = {s["symbol"] for s in self.fut.futures_exchange_info()["symbols"]
+                    if s.get("status") == "TRADING"}
+        except Exception:
+            return cache or set()                       # on error keep last-known; never block everything
+        if syms:
+            self._tradable_cache, self._tradable_ts = syms, now
+        return syms or cache or set()
+
     # ---------- TRADE ----------
     def spot_market_order(self, symbol, side, usdt_amount):
         if self.dry_run:
