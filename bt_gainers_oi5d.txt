@@ -1,0 +1,49 @@
+== Top-10 gainers special-long backtest ==
+   interval 15m | 6d | liquid universe >= 5M 24h vol | lev 5-7x | fee 0.050%/side
+
+   universe: 158 coins. Fetching 15m klines for 6d ...
+     ... 25/158 fetched
+     ... 50/158 fetched
+     ... 75/158 fetched
+     ... 100/158 fetched
+     ... 125/158 fetched
+     ... 150/158 fetched
+   usable coins with full history: 158
+
+   fetching open-interest history (15m) for the OI-rising gate ...
+   coins with usable OI history: 158/158 (rest FAIL-CLOSED -> no trade)
+
+   entry signals (crossings into top-10): 438
+
+----- STOP-FIRST (conservative) -----
+   trades 436 | win% 24.1 | avg net/margin +2.4% | median -20.5%
+   avg leverage 5.7x | avg hold 4.0h
+   exits: TP 8% | ladder-stop 15% | break-even 24% | -20%floor 51% | timeout 2%
+
+----- TP-FIRST (optimistic) -----
+   trades 436 | win% 24.3 | avg net/margin +3.6% | median -20.5%
+   avg leverage 5.7x | avg hold 4.0h
+   exits: TP 10% | ladder-stop 14% | break-even 24% | -20%floor 50% | timeout 2%
+
+----- PORTFOLIO (3 special slots, 10% margin/trade, compounding, stop-first) -----
+   took 83 / skipped 353 (slots full) | start $1000 -> end $1548  (+54.8%)
+
+----- 1 SLOT, NO FILTERS (isolates the slot change) -----
+   took 27 | skipped: slot-busy 409, filtered-out 0
+   of taken: win% 29.6 | TP 7% | -20%floor 41%
+   start $1000 -> end $1146  (+14.6%)
+
+----- 1 SLOT + TESTABLE FILTERS (exclude-list, ban, cooldown, TP-lock; OI gate NOT applied) -----
+   took 27 | skipped: slot-busy 409, filtered-out 0
+   of taken: win% 29.6 | TP 7% | -20%floor 41%
+   start $1000 -> end $1146  (+14.6%)
+
+   [OI gate] of 436 raw signals, 0 pass OI-rising >= 2% in 45m (rest fail-closed / not rising)
+
+----- 1 SLOT + FILTERS + OI-RISING GATE (the full live-special entry set) -----
+   start $1000 -> end $1000  (+0.0%)
+
+
+   per-trade detail (stop-first) saved -> C:\Users\rsodh\PycharmProjects\tradebot\backtest_gainers_trades.csv
+
+   REMINDER: survivorship bias (delisted pumpers absent) makes these numbers optimistic-leaning. The true spread of the strategy is bounded by the STOP-FIRST vs TP-FIRST rows above.

@@ -259,6 +259,30 @@ class BinanceTrader:
                 return None                                        # still failing -> caller fails closed
 
     # ---------- helpers for the auto-bot ----------
+    def oi_change_pct(self, symbol, hours=4):
+        """OPEN INTEREST change (%) over the last `hours`, sampled HOURLY. This is the GAINER
+        strategy's gate — validated at 4h/+2%. It is deliberately separate from oi_rising() above
+        (45m), which fires on ~0% of gainer signals because the OI surge PRECEDES the price
+        ranking by hours. Returns None if it can't be evaluated, so callers FAIL CLOSED."""
+        n = max(1, int(hours))
+        for attempt in range(2):                                   # 2 tries: original + one retry
+            try:
+                d = requests.get("https://fapi.binance.com/futures/data/openInterestHist",
+                                 params={"symbol": symbol.upper(), "period": "1h", "limit": n + 2},
+                                 timeout=10).json()
+                if not isinstance(d, list) or len(d) < n + 1:
+                    raise ValueError("not enough OI history")
+                then_oi = float(d[-(n + 1)]["sumOpenInterest"])
+                now_oi = float(d[-1]["sumOpenInterest"])
+                if then_oi <= 0:
+                    raise ValueError("zero baseline OI")
+                return (now_oi / then_oi - 1) * 100
+            except Exception:
+                if attempt == 0:
+                    time.sleep(1.0)
+                    continue
+                return None                                        # caller fails closed
+
     def futures_price(self, symbol):
         sym = symbol.upper()
         t = self.fut.futures_symbol_ticker(symbol=sym)

@@ -388,7 +388,11 @@ def dashboard():
             else:                                                 # NOT armed -> closed lock 🔒
                 mid = f'🔒 trail off (arms +{t_act:g}%)'
         # ---- header tag by trade type ----
-        if stt.get("special"):
+        if stt.get("gainer"):                       # top-10 gainers trade (own slots, own entry)
+            _p = " · half banked" if stt.get("partial_done") else ""
+            tag_html = ('<span class="sub" style="margin:0;color:#e8a33d">🚀 gainer'
+                        f'{_p}</span>')
+        elif stt.get("special"):
             tag_html = '<span class="sub" style="margin:0;color:#7c5cff">⚡ special</span>'
         elif stt.get("news"):
             tag_html = '<span class="sub" style="margin:0">📰 news</span>'
@@ -543,7 +547,8 @@ def dashboard():
             coin = str(rr.get("coin", "")).replace("USDT", "")
             typ = str(rr.get("type", "") or "")
             strat = str(rr.get("strategy", "") or "")
-            tag = "⚡ special" if typ == "special" else (strat or typ)
+            tag = ("🚀 gainer" if typ.startswith("gainer") else
+                   "⚡ special" if typ.startswith("special") else (strat or typ))
             when = str(rr.get("close_time", ""))
             side = str(rr.get("side", "") or "").upper()
             side_html = (f'<span style="color:#178a3a;font-weight:600">▲ LONG</span>' if side == "LONG"

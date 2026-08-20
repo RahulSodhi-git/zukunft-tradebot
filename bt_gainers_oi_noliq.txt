@@ -1,0 +1,64 @@
+== Top-10 gainers special-long backtest ==
+   interval 15m | 6d | liquid universe >= 0M 24h vol | lev 5-7x | fee 0.050%/side
+
+   universe: 525 coins. Fetching 15m klines for 6d ...
+     ... 25/525 fetched
+     ... 50/525 fetched
+     ... 75/525 fetched
+     ... 100/525 fetched
+     ... 125/525 fetched
+     ... 150/525 fetched
+     ... 175/525 fetched
+     ... 200/525 fetched
+     ... 225/525 fetched
+     ... 250/525 fetched
+     ... 275/525 fetched
+     ... 300/525 fetched
+     ... 325/525 fetched
+     ... 350/525 fetched
+     ... 375/525 fetched
+     ... 400/525 fetched
+     ... 425/525 fetched
+     ... 450/525 fetched
+     ... 475/525 fetched
+     ... 500/525 fetched
+     ... 525/525 fetched
+   usable coins with full history: 525
+
+   fetching open-interest history (15m) for the OI-rising gate ...
+   coins with usable OI history: 525/525 (rest FAIL-CLOSED -> no trade)
+
+   entry signals (crossings into top-10): 522
+
+----- STOP-FIRST (conservative) -----
+   trades 518 | win% 17.8 | avg net/margin -3.5% | median -20.5%
+   avg leverage 5.8x | avg hold 2.9h
+   exits: TP 5% | ladder-stop 10% | break-even 22% | -20%floor 59% | timeout 4%
+
+----- TP-FIRST (optimistic) -----
+   trades 518 | win% 17.8 | avg net/margin -2.8% | median -20.5%
+   avg leverage 5.8x | avg hold 2.9h
+   exits: TP 6% | ladder-stop 9% | break-even 22% | -20%floor 59% | timeout 4%
+
+----- PORTFOLIO (3 special slots, 10% margin/trade, compounding, stop-first) -----
+   took 111 / skipped 407 (slots full) | start $1000 -> end $1041  (+4.1%)
+
+----- 1 SLOT, NO FILTERS (isolates the slot change) -----
+   took 37 | skipped: slot-busy 481, filtered-out 0
+   of taken: win% 27.0 | TP 14% | -20%floor 46%
+   start $1000 -> end $1316  (+31.6%)
+
+----- 1 SLOT + TESTABLE FILTERS (exclude-list, ban, cooldown, TP-lock; OI gate NOT applied) -----
+   took 36 | skipped: slot-busy 479, filtered-out 3
+   of taken: win% 19.4 | TP 8% | -20%floor 50%
+   start $1000 -> end $1015  (+1.5%)
+
+   [OI gate] of 518 raw signals, 0 pass OI-rising >= 2% in 45m (rest fail-closed / not rising)
+
+----- 1 SLOT + FILTERS + OI-RISING GATE (the full live-special entry set) -----
+   start $1000 -> end $1000  (+0.0%)
+
+
+   per-trade detail (stop-first) saved -> C:\Users\rsodh\PycharmProjects\tradebot\backtest_gainers_trades.csv
+
+   REMINDER: survivorship bias (delisted pumpers absent) makes these numbers optimistic-leaning. The true spread of the strategy is bounded by the STOP-FIRST vs TP-FIRST rows above.

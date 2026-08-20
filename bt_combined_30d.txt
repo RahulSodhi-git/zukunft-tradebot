@@ -1,0 +1,60 @@
+
+COMBINED FILTERS | top-10 | 30d | >=5M vol | partial 50% at +25%, rest to +100%
+
+   universe 145 coins | klines+OI+funding, 30d ...
+     ... 25/145
+     ... 50/145
+     ... 75/145
+     ... 100/145
+     ... 125/145
+   usable coins 145
+   fetching 1h OI (20d reach) + funding ...
+   coins with OI 145/145 | funding 145/145
+
+   signals 2334
+
+========================================================================================================
+FUNNEL - how many signals survive each filter   (signals with all 3 features: 2334)
+========================================================================================================
+   OI cum4 >= 2.0%              ->   337 of 2334  ( 14.4%)
+   taker_1h >= 0.55             ->   445 of 2334  ( 19.1%)
+   funding <= 0.05%             ->  2195 of 2334  ( 94.0%)
+   funding >= 0.01%             ->   587 of 2334  ( 25.1%)
+   OI + taker                   ->    48 of 2334  (  2.1%)
+   OI + taker + funding<=cap    ->    48 of 2334  (  2.1%)
+   OI + taker + funding>=min    ->     5 of 2334  (  0.2%)
+
+========================================================================================================
+RESULTS - every config (exit = ladder + 50% partial at +25%)
+========================================================================================================
+   config                             n    win     med    mean   TP  floor | day-blocked vs rest
+   ---------------------------------------------------------------------------------------------------
+   BASELINE (no filter)            2334  48.9%  -20.5%   +2.2%   7%    50% | -
+   OI >= 2.0%                       337  56.4%  +11.9%   +6.5%  10%    44% | +4.9%/d CI[+1.2,+8.6] 21/30d
+   taker >= 0.55                    445  53.0%  +11.8%   +4.1%   9%    46% | +2.1%/d CI[-1.2,+5.2] 19/30d
+   funding <= 0.05%                2195  48.6%  -20.5%   +2.1%   8%    51% | -1.2%/d CI[-7.4,+4.9] 8/18d
+   funding >= 0.01%                 587  48.9%  -20.5%   +1.7%   6%    51% | -1.1%/d CI[-4.7,+2.4] 14/30d
+   OI + taker                        48  52.1%  +11.8%   +5.1%  10%    48% | +7.4%/d CI[-3.4,+18.6] 7/11d  <-- THIN
+   OI + funding<=cap                314  55.7%  +11.8%   +6.3%  10%    44% | +4.7%/d CI[+1.0,+8.3] 21/30d
+   taker + funding<=cap             429  52.4%  +11.8%   +4.1%   9%    47% | +2.0%/d CI[-1.3,+5.2] 19/30d
+   OI + taker + fund<=cap            48  52.1%  +11.8%   +5.1%  10%    48% | +7.4%/d CI[-3.4,+17.8] 7/11d  <-- THIN
+   OI + taker + fund>=min             5  80.0%  +11.9%  +10.4%   0%    20% | n/a (too few days)  <-- THIN
+
+========================================================================================================
+OUT-OF-SAMPLE CHECK - first half vs second half of the window
+========================================================================================================
+   A real edge shows up in BOTH halves. One-half-only = almost certainly overfit.
+   config                          H1 n   H1 mean   H2 n   H2 mean   consistent?
+   ---------------------------------------------------------------------------------------------------
+   BASELINE (no filter)            1139     +1.5%   1195     +2.8%   YES
+   OI >= 2.0%                       143     +2.9%    194     +9.2%   YES
+   taker >= 0.55                    237     +3.7%    208     +4.6%   YES
+   funding <= 0.05%                1125     +1.6%   1070     +2.5%   YES
+   funding >= 0.01%                 258     -3.1%    329     +5.5%   ONE HALF ONLY
+   OI + taker                        33     +3.3%     15     +9.2%   YES
+   OI + funding<=cap                141     +3.3%    173     +8.7%   YES
+   taker + funding<=cap             236     +3.8%    193     +4.4%   YES
+   OI + taker + fund<=cap            33     +3.3%     15     +9.2%   YES
+   OI + taker + fund>=min         insufficient
+
+CAVEATS: 20d window (OI-limited) | ALL these filters were picked by looking at this same data -> overfitting risk is HIGH | survivorship bias | stop-first on ambiguous bars | slippage not modelled. Trust the half-split column more than the headline mean.

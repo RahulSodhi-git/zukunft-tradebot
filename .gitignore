@@ -16,10 +16,19 @@ ui_settings.json
 data/
 recorder.log
 
+# backtest research: kline/OI cache (~200MB) + generated per-signal dumps.
+# The backtest_*.py scripts and the small bt_*.txt result logs ARE tracked (evidence record).
+.bt_cache/
+backtest_gainers_trades.csv
+combined_signals.csv
+taker_funding_signals.csv
+oi_sweep_signals_*.csv
+
 # local backups + deploy artifacts
 *.bak*
 deploy.log
 deploy_compile.err
 special_tp_lock.json
+gainer_prev_top.json
 close_requests.json
 *_backup_*

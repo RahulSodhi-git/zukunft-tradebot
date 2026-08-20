@@ -130,6 +130,33 @@ def high_volatility_coins(n=15, min_quote_volume=5_000_000, exclude=()):
     return [s for s, _ in rows[:n]]
 
 
+def top_gainers(n=10, min_quote_volume=5_000_000):
+    """The top-N USDT perps by 24h % GAIN — the 'top gainers list' the gainer strategy watches.
+    Restricted to genuine crypto perps (no tokenized stocks/metals) with real liquidity, because
+    the backtest showed the strategy loses money in EVERY configuration without a volume floor."""
+    try:
+        data = _get(FUT_HOSTS, "/fapi/v1/ticker/24hr", {})
+    except Exception:
+        return []
+    crypto = crypto_perp_symbols()                       # allowlist of genuine crypto perps
+    rows = []
+    for d in data:
+        s = d.get("symbol", "")
+        if not s.endswith("USDT"):
+            continue
+        if crypto and s not in crypto:                   # drop tokenized stocks / metals / indices
+            continue
+        try:
+            chg = float(d["priceChangePercent"])
+            vol = float(d["quoteVolume"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if vol >= min_quote_volume:
+            rows.append((s, chg))
+    rows.sort(key=lambda x: x[1], reverse=True)          # biggest 24h gainer first
+    return [s for s, _ in rows[:n]]
+
+
 def quote_volumes():
     """24h quote (USDT) volume per USDT-perp futures symbol -> {symbol: quoteVolume}.
     Used by the special-trade LIQUIDITY FILTER to skip thin coins where a stop would slip."""

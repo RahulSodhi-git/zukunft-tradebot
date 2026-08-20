@@ -34,6 +34,9 @@ RECENT_OPENS = []  # timestamps of recent opens (spreads new trades out over tim
 LAST_NORMAL_CLOSE = [0.0]  # epoch of the most recent NORMAL-trade close -> global 'rest' timer
 SPECIAL_TP_LOCK = {}       # coin -> epoch of a +100% special TP; blocks re-entry (both dirs) for 24h
 SPECIAL_TP_FILE = "special_tp_lock.json"   # persisted so the 24h lock survives bot restarts
+GAINER_PREV_TOP = None     # symbols in the top-N gainers at the PREVIOUS 15m bar (None = not seeded)
+GAINER_LAST_BAR = [0]      # the 15m bar we last evaluated (entries fire once per closed bar)
+GAINER_PREV_FILE = "gainer_prev_top.json"  # persisted so a restart doesn't re-fire stale crossings
 MIN_CAPITAL = 100.0        # dashboard 'Trading Capital' floor ($; below this, per-coin min-notional bites)
 CAPITAL_FILE = "capital_state.json"        # persists the allocated slice (base + reserved untouched $)
 UI_SETTINGS_FILE = "ui_settings.json"      # dashboard settings (max_coins, trading_capital)
@@ -163,6 +166,126 @@ def _special_tp_locked(symbol, r):
         return False
     ts = SPECIAL_TP_LOCK.get(symbol)
     return ts is not None and (time.time() - ts) < hrs * 3600
+
+
+def _gainer_bar_now(r):
+    """The current 15m bar (epoch, floored). The gainer entry is evaluated ONCE per closed bar —
+    NOT on every 120s cycle — because that is the cadence the strategy was validated at."""
+    bar = max(60, int(r.get("gainer_bar_seconds", 900)))
+    return int(time.time() // bar) * bar
+
+
+def _load_gainer_prev():
+    """Restore the previous top-N list so a restart doesn't treat every listed coin as a fresh
+    crossing (which would open the gainer slots instantly on stale signals)."""
+    global GAINER_PREV_TOP
+    try:
+        if os.path.exists(GAINER_PREV_FILE):
+            d = json.load(open(GAINER_PREV_FILE))
+            GAINER_LAST_BAR[0] = int(d.get("bar", 0))
+            GAINER_PREV_TOP = set(d.get("top") or [])
+    except Exception:
+        GAINER_PREV_TOP = None
+
+
+def _save_gainer_prev(bar, top):
+    try:
+        json.dump({"bar": bar, "top": sorted(top)}, open(GAINER_PREV_FILE, "w"))
+    except Exception as e:
+        log(f"gainer prev-top save failed: {e}")
+
+
+def _gainer_candidates(r, state):
+    """TOP-10 GAINERS entry. Fires ONLY on the bar a coin CROSSES INTO the top-N 24h gainers list
+    (was outside last bar, inside now) — not while it sits there. LONG only, no other entry gate;
+    the 4h OI check happens later in _do_gainer_trades. Returns [] on any cycle that is not a
+    fresh 15m bar, and on the first bar after a restart (seed only, never trade a stale list)."""
+    global GAINER_PREV_TOP
+    bar = _gainer_bar_now(r)
+    if bar == GAINER_LAST_BAR[0]:
+        return []                                       # this 15m bar was already evaluated
+    top_n = int(r.get("gainer_top_n", 10))
+    try:
+        from data import top_gainers
+        cur = top_gainers(n=top_n, min_quote_volume=r.get("gainer_min_volume", 5_000_000))
+    except Exception as e:
+        log(f"gainer scan failed: {e}")
+        return []
+    if not cur:
+        return []
+    prev = GAINER_PREV_TOP
+    cur_set = set(cur)
+    GAINER_LAST_BAR[0] = bar
+    GAINER_PREV_TOP = cur_set
+    _save_gainer_prev(bar, cur_set)
+    if prev is None:                                    # first bar after a restart -> seed only
+        log(f"gainer: seeded the top-{top_n} list ({len(cur_set)} coins) — no entries on this bar")
+        return []
+    out = []
+    for sym in cur:
+        if sym in prev or sym in state:                 # already on the list / already trading it
+            continue
+        if _excluded(sym, r) or _coin_banned(sym, r) or _on_cooldown(sym, r):
+            continue
+        if _special_tp_locked(sym, r):
+            continue
+        out.append({"symbol": sym, "direction": 1,      # LONG only (validated; shorts untested)
+                    "reason": f"crossed INTO the top-{top_n} 24h gainers list"})
+    if out:
+        log(f"gainer: {len(out)} new crossing(s) into the top-{top_n}: "
+            f"{', '.join(o['symbol'] for o in out)}")
+    return out
+
+
+def _gainer_oi_ok(t, symbol, r):
+    """The GAINER-ONLY OI gate: open interest must be up >= gainer_oi_pct over the last
+    gainer_oi_lookback_hours (validated at 4h/+2%). Rising price + rising OI = new money behind
+    the move; rising price + flat/falling OI = a short squeeze that fades. FAILS CLOSED."""
+    hrs = float(r.get("gainer_oi_lookback_hours", 4))
+    need = float(r.get("gainer_oi_pct", 2.0))
+    chg = t.oi_change_pct(symbol, hrs)
+    if chg is None:
+        if r.get("gainer_oi_fail_closed", True):
+            log(f"gainer skip {symbol}: OI data unavailable after retry (fail-closed)")
+            return False
+        return True
+    if chg < need:
+        log(f"gainer skip {symbol}: OI {chg:+.1f}% over {hrs:g}h (needs >= +{need:g}%)")
+        return False
+    log(f"gainer {symbol}: OI {chg:+.1f}% over {hrs:g}h -> fresh money confirmed")
+    return True
+
+
+def _do_gainer_trades(t, r, state, cap_now, total_cap):
+    """Fill the GAINER slots from top-10-gainers crossings that pass the 4h OI gate."""
+    if not r.get("gainer_enabled", True):
+        return
+    free = min(int(r.get("gainer_slots", 2)) - sum(1 for v in state.values() if v.get("gainer")),
+               total_cap - len(state))
+    if free <= 0:
+        return
+    cands = _gainer_candidates(r, state)
+    if not cands:
+        return
+    min_usdt = r.get("min_trade_usdt", 5.0)
+    tradable = t.tradable_symbols()                     # only coins THIS exchange lists (-1121)
+    for c in cands:
+        if free <= 0:
+            break
+        sym = c["symbol"]
+        if sym in state:
+            continue
+        if tradable and sym not in tradable:
+            continue
+        if not _gainer_oi_ok(t, sym, r):                # the validated 4h OI confirmation
+            continue
+        usdt = _open_size(t, r, cap_now)
+        if usdt < min_usdt:
+            log(f"gainer skip {sym}: only {usdt:.2f} USDT free (< {min_usdt} min)")
+            break
+        if _open_special_trade(t, sym, c["direction"], usdt, r, state, c["reason"], gainer=True):
+            free -= 1
+            RECENT_OPENS.append(time.time())
 
 
 def _excluded(symbol, r):
@@ -299,8 +422,11 @@ def _record_close(pos, symbol, exit_price, reason, t=None):
             "open_time": pos.get("open_time", ""),
             "close_time": time.strftime("%Y-%m-%d %H:%M"),
             "coin": symbol, "side": "LONG" if side > 0 else "SHORT",
-            "type": "special" if pos.get("special") else ("news" if pos.get("news") else "strategy"),
-            "strategy": pos.get("strategy") or ("special" if pos.get("special") else "news"),
+            "type": ("gainer" if pos.get("gainer") else
+                     "special" if pos.get("special") else
+                     "news" if pos.get("news") else "strategy"),
+            "strategy": pos.get("strategy") or ("gainer" if pos.get("gainer") else
+                                                "special" if pos.get("special") else "news"),
             "timeframe": pos.get("timeframe", ""), "leverage": lev,
             "confirmations": pos.get("confirmations", ""),
             "entry": round(entry, 6), "exit": round(exit_price, 6),
@@ -644,7 +770,8 @@ def _record_partial(pos, symbol, exit_price, fraction, reason):
             "open_time": pos.get("open_time", ""),
             "close_time": time.strftime("%Y-%m-%d %H:%M"),
             "coin": symbol, "side": "LONG" if side > 0 else "SHORT",
-            "type": "special-partial", "strategy": "special",
+            "type": "gainer-partial" if pos.get("gainer") else "special-partial",
+            "strategy": "gainer" if pos.get("gainer") else "special",
             "timeframe": pos.get("timeframe", "1h"),
             "leverage": lev, "confirmations": f"{fraction*100:.0f}%",
             "expected_return_%": pos.get("target_pct", ""),
@@ -738,7 +865,10 @@ def _special_leverage(symbol, r):
     return int(round(hi - frac * (hi - lo)))
 
 
-def _open_special_trade(t, symbol, direction, usdt, r, state, reason):
+def _open_special_trade(t, symbol, direction, usdt, r, state, reason, gainer=False):
+    """Opens a special OR a gainer trade. A gainer is marked special=True too, so it reuses the
+    whole special lifecycle (ladder stop, hard floor, fast watcher, max-hold) unchanged — the only
+    difference is the extra 50%-at-first-rung partial TP handled in _special_manage_stop."""
     try:
         lev = _special_leverage(symbol, r)                           # auto 5-10x by coin volatility
         guards.check_order(symbol, usdt, lev)
@@ -760,16 +890,30 @@ def _open_special_trade(t, symbol, direction, usdt, r, state, reason):
                          "open_epoch": time.time(), "open_time": time.strftime("%Y-%m-%d %H:%M"),
                          "reason": reason[:160],
                          "stop_placed": "placed" in str(stops)}
+        if gainer:                                      # gainer-only: bank half at the first rung
+            state[symbol].update({
+                "gainer": True,
+                "partial_at": float(r.get("gainer_partial_at_margin", 25.0)),
+                "partial_frac": float(r.get("gainer_partial_frac", 0.5)),
+                "partial_done": False,
+                "size_original": usdt,
+            })
         save_state(state)
         ladder = r.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50]])   # build the text FROM config
         ladder_txt = ", ".join(f"{tr:g}->{'BE' if sl == 0 else format(sl, 'g')}" for tr, sl in ladder)
         ladder_note = ", ".join(f"+{tr:g}%->{'break-even' if sl == 0 else f'+{sl:g}%'}" for tr, sl in ladder)
-        log(f"SPECIAL {symbol} {'LONG' if direction > 0 else 'SHORT'} {usdt}USDT {lev}x | "
+        kind = "GAINER" if gainer else "SPECIAL"
+        p_txt = (f" | partial {r.get('gainer_partial_frac', 0.5)*100:.0f}% at "
+                 f"+{r.get('gainer_partial_at_margin', 25.0):.0f}% margin") if gainer else ""
+        log(f"{kind} {symbol} {'LONG' if direction > 0 else 'SHORT'} {usdt}USDT {lev}x | "
             f"hard stop -{sl_pct:.1f}%px (=-{stop_margin:.0f}% margin) @ {sl:.6g} | "
-            f"ladder {ladder_txt} | full TP +{tgt_margin:.0f}% margin | {reason[:50]}")
-        note(f"Opened a SPECIAL {'LONG' if direction > 0 else 'SHORT'} trade on {_coin(symbol)} at "
-             f"{price:.6g} ({lev}x), because - {reason}. Hard stop -{stop_margin:.0f}% of margin. As profit "
-             f"grows the stop ladders up: {ladder_note}, and it "
+            f"ladder {ladder_txt}{p_txt} | full TP +{tgt_margin:.0f}% margin | {reason[:50]}")
+        p_note = (f"Half the position is banked automatically at "
+                  f"+{r.get('gainer_partial_at_margin', 25.0):.0f}% profit on margin, and the rest runs. "
+                  ) if gainer else ""
+        note(f"Opened a {kind} {'LONG' if direction > 0 else 'SHORT'} trade on {_coin(symbol)} at "
+             f"{price:.6g} ({lev}x), because - {reason}. Hard stop -{stop_margin:.0f}% of margin. {p_note}"
+             f"As profit grows the stop ladders up: {ladder_note}, and it "
              f"books the whole trade at +{tgt_margin:.0f}% profit on margin.")
         return True
     except guards.RiskError as e:
@@ -782,8 +926,9 @@ def _open_special_trade(t, symbol, direction, usdt, r, state, reason):
 def _do_special_trades(t, r, state, cap_now, seen, total_cap):
     """Fill the special slots from news / volume-spike momentum, within the total cap. Specials are
     funded FIRST (before normals), each at 10% of capital capped by whatever free margin remains."""
-    free = min(r.get("special_slots", 3) - sum(1 for v in state.values() if v.get("special")),
-               total_cap - len(state))
+    free = min(r.get("special_slots", 2) - sum(1 for v in state.values()
+                                               if v.get("special") and not v.get("gainer")),
+               total_cap - len(state))          # gainers have their OWN slots, don't count here
     if free <= 0:
         return
     if len(seen) > 1000:
@@ -851,6 +996,20 @@ def _special_manage_stop(t, symbol, pos, price, r, state):
     peak = max(pos.get("peak_margin", margin), margin)
     pos["peak_margin"] = peak
     target_margin = pos.get("target_margin", pos.get("target_pct", 20) * lev)
+    # 1a) GAINER-ONLY partial TP: bank half the position at the FIRST ladder rung. Validated as
+    #     expectancy-neutral but ~20% less volatile, so it compounds better and roughly doubles the
+    #     win rate (round-trips that used to end at break-even now end positive). Specials skip this.
+    if pos.get("gainer") and not pos.get("partial_done") and margin >= float(pos.get("partial_at", 25.0)):
+        frac = float(pos.get("partial_frac", 0.5))
+        try:
+            res = t.partial_close(symbol, frac)
+            _record_partial(pos, symbol, price, frac, "gainer-first-rung")   # log BEFORE size shrinks
+            pos["partial_done"] = True
+            pos["size"] = pos.get("size", 0) * (1 - frac)     # only the remainder is still at risk
+            save_state(state)
+            log(f"GAINER {symbol}: +{margin:.0f}% margin -> banked {frac*100:.0f}% of the position ({res})")
+        except Exception as e:
+            log(f"GAINER {symbol}: partial close failed ({e}) — will retry next cycle")
     # 1) full take-profit at +100% of margin
     if margin >= target_margin:
         if _safe_close(t, symbol, pos, f"special TP +{target_margin:.0f}% margin", price, state):
@@ -962,6 +1121,7 @@ def run_auto(capital, max_coins=None):
     from autobot import scan_and_rank, UNIVERSE
     t = BinanceTrader()
     _load_special_tp_lock()                            # restore the 24h +100%-TP lockouts across restart
+    _load_gainer_prev()                                # restore the last top-N list (no stale crossings)
     try:                                               # keep bot.pid == the live process so the
         open("bot.pid", "w").write(str(os.getpid()))   # dashboard shows 'running' (bot is a service now)
     except Exception:
@@ -969,16 +1129,18 @@ def run_auto(capital, max_coins=None):
     r = rules()
     interval = r.get("check_interval_seconds", 300)
     total_cap = max_coins or r.get("max_concurrent_positions", 10)
-    reg_slots = r.get("regular_slots", 7)
+    reg_slots = r.get("regular_slots", 6)
     news_slots = r.get("news_slots", 1)
     spec_slots = r.get("special_slots", 2)
+    gain_slots = r.get("gainer_slots", 2) if r.get("gainer_enabled", True) else 0
     pct = r.get("trade_pct_of_capital", 0.10)
     try:                                               # the CAPITAL BASE: allocated slice or full wallet
         start_bal = _capital_now(t, capital)
     except Exception:
         start_bal = capital
     log(f"AUTO BOT START | capital {start_bal:.0f} USDT | {pct*100:.0f}% per trade (~{start_bal*pct:.0f} USDT, "
-        f"capped by free margin) | {total_cap} slots = {reg_slots} normal + {spec_slots} special (specials first) | "
+        f"capped by free margin) | {total_cap} slots = {reg_slots} normal + {spec_slots} special + "
+        f"{gain_slots} gainer (specials & gainers first) | "
         f"{'TESTNET (fake money)' if t.testnet else 'LIVE (REAL money)'} | check every {interval}s")
     _lad = r.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50]])           # describe FROM config
     _be = _lad[0][0] if _lad else 25                                             # peak% at which stop -> BE
@@ -988,7 +1150,12 @@ def run_auto(capital, max_coins=None):
     note(f"--- Bot started. Wallet balance {start_bal:.0f} USDT, using {pct*100:.0f}% per trade "
          f"(~{start_bal*pct:.0f} USDT each, and the last trade takes whatever balance is left), "
          f"{total_cap} slots total: {spec_slots} special momentum trades (funded FIRST, {_slo:g}-{_shi:g}x, stop at "
-         f"-{_sstop:g}% of margin, full close at +{_stgt:g}% of margin, break-even stop after +{_be:g}%) and {reg_slots} "
+         f"-{_sstop:g}% of margin, full close at +{_stgt:g}% of margin, break-even stop after +{_be:g}%), "
+         f"{gain_slots} gainer trades (a coin entering the top-{r.get('gainer_top_n', 10)} 24h gainers list, "
+         f"checked once every 15 minutes, only if open interest is up "
+         f"{r.get('gainer_oi_pct', 2):g}%+ over {r.get('gainer_oi_lookback_hours', 4):g}h - "
+         f"same stop/target as specials, but {r.get('gainer_partial_frac', 0.5)*100:.0f}% is banked at "
+         f"+{r.get('gainer_partial_at_margin', 25):g}% and the rest runs), and {reg_slots} "
          f"normal strategy trades (auto 1-{_nlev:g}x, -{_nstop:g}% margin stop, trailing stop with a break-even clamp). "
          f"No news trades. On {'TESTNET (fake money)' if t.testnet else 'LIVE money'}. "
          f"Only trading normal when trend strength (ADX) is at least {r.get('min_adx', 0)}. "
@@ -1021,6 +1188,13 @@ def run_auto(capital, max_coins=None):
                     _do_special_trades(t, r, state, cap_now, seen_special, total_cap)
                 except Exception as e:
                     log(f"special check failed: {e}")
+            # 2b) GAINER trades — top-10 24h-gainers crossings, confirmed by a 4h OI build.
+            #     Evaluated once per closed 15m bar (NOT every cycle) and funded like specials.
+            if r.get("gainer_enabled", True):
+                try:
+                    _do_gainer_trades(t, r, state, cap_now, total_cap)
+                except Exception as e:
+                    log(f"gainer check failed: {e}")
             # 3) NORMAL strategy slots — funded from whatever capital is LEFT after specials.
             #    REST TIMER: after any normal trade closes, wait rest_after_close_min before scanning
             #    for a new one (open-trade watching every 1s is UNAFFECTED — this only gates NEW opens).
