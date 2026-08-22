@@ -666,6 +666,9 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                     note(f"Skipped {_coin(symbol)} - the {name} strategy already has {same} trade(s) open "
                          f"(limit {cap} per strategy, so one strategy can't dominate the book).")
                     return
+                if symbol in state:            # ONE open trade per coin across ALL strategies
+                    log(f"skip {symbol}: a trade is already open on this coin (one-per-coin guard)")
+                    return
                 leverage = auto_leverage(df, parr,     # normal trades keep their own (1x) cap,
                                          {**r, "max_leverage": r.get("normal_max_leverage", 1)})
                 guards.check_order(symbol, usdt, leverage)
@@ -873,6 +876,9 @@ def _open_special_trade(t, symbol, direction, usdt, r, state, reason, gainer=Fal
     """Opens a special OR a gainer trade. A gainer is marked special=True too, so it reuses the
     whole special lifecycle (ladder stop, hard floor, fast watcher, max-hold) unchanged — the only
     difference is the extra 50%-at-first-rung partial TP handled in _special_manage_stop."""
+    if symbol in state:                          # ONE open trade per coin across ALL strategies
+        log(f"skip {symbol}: a trade is already open on this coin (one-per-coin guard)")
+        return False
     try:
         lev = _special_leverage(symbol, r)                           # auto 5-10x by coin volatility
         guards.check_order(symbol, usdt, lev)
@@ -1005,8 +1011,11 @@ def _special_manage_stop(t, symbol, pos, price, r, state):
     lev = pos.get("leverage", 1)
     move = (price / pos["entry"] - 1) * 100 * pos["side"]            # price move in our favour (%)
     margin = move * lev                                              # profit ON MARGIN (%)
-    peak = max(pos.get("peak_margin", margin), margin)
+    prev_pm = pos.get("peak_margin")
+    peak = margin if prev_pm is None else max(prev_pm, margin)
     pos["peak_margin"] = peak
+    if prev_pm is None or peak > prev_pm:        # persist EVERY new high water mark (not just at rungs),
+        save_state(state)                        # so the dashboard 'peak on margin' is always accurate
     target_margin = pos.get("target_margin", pos.get("target_pct", 20) * lev)
     # 1a) GAINER-ONLY partial TP: bank half the position at the FIRST ladder rung. Validated as
     #     expectancy-neutral but ~20% less volatile, so it compounds better and roughly doubles the
