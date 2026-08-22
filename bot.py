@@ -24,6 +24,7 @@ _HIGHER_TF = {"1m": "15m", "3m": "1h", "5m": "1h", "15m": "4h", "30m": "4h", "1h
               "2h": "1d", "4h": "1d", "6h": "1d", "8h": "1d", "12h": "1d", "1d": "1w", "3d": "1w", "1w": "1M"}
 from trader.client import BinanceTrader
 from trader import guards
+from trader import coinalyze          # cross-exchange OI gate (Coinalyze -> Binance -> fail-closed)
 
 STATE_FILE = "bot_state.json"
 TIMEFRAME = "1h"
@@ -243,16 +244,17 @@ def _gainer_oi_ok(t, symbol, r):
     the move; rising price + flat/falling OI = a short squeeze that fades. FAILS CLOSED."""
     hrs = float(r.get("gainer_oi_lookback_hours", 4))
     need = float(r.get("gainer_oi_pct", 2.0))
-    chg = t.oi_change_pct(symbol, hrs)
-    if chg is None:
+    # OI SOURCE: cross-exchange Coinalyze -> Binance fallback -> None (fail-closed). (validated best.)
+    chg, src = coinalyze.oi_change(symbol, hrs, t)
+    if chg is None:                                     # both Coinalyze AND Binance failed
         if r.get("gainer_oi_fail_closed", True):
-            log(f"gainer skip {symbol}: OI data unavailable after retry (fail-closed)")
+            log(f"gainer skip {symbol}: OI unavailable (Coinalyze+Binance both failed) -> fail-closed")
             return False
         return True
     if chg < need:
-        log(f"gainer skip {symbol}: OI {chg:+.1f}% over {hrs:g}h (needs >= +{need:g}%)")
+        log(f"gainer skip {symbol}: OI {chg:+.1f}% over {hrs:g}h [{src}] (needs >= +{need:g}%)")
         return False
-    log(f"gainer {symbol}: OI {chg:+.1f}% over {hrs:g}h -> fresh money confirmed")
+    log(f"gainer {symbol}: OI {chg:+.1f}% over {hrs:g}h [{src}] -> fresh money confirmed")
     return True
 
 
@@ -267,6 +269,8 @@ def _do_gainer_trades(t, r, state, cap_now, total_cap):
     cands = _gainer_candidates(r, state)
     if not cands:
         return
+    coinalyze.prime([c["symbol"] for c in cands],       # one batched OI request for all candidates
+                    r.get("gainer_oi_lookback_hours", 4))
     min_usdt = r.get("min_trade_usdt", 5.0)
     tradable = t.tradable_symbols()                     # only coins THIS exchange lists (-1121)
     for c in cands:
@@ -935,23 +939,31 @@ def _do_special_trades(t, r, state, cap_now, seen, total_cap):
         seen.clear()
     min_usdt = r.get("min_trade_usdt", 5.0)
     tradable = t.tradable_symbols()              # only coins the CURRENT exchange lists (testnet now, live later)
-    for c in _special_candidates(r, seen, state):
+    cands = _special_candidates(r, seen, state)
+    coinalyze.prime([c["symbol"] for c in cands],   # one batched OI request for all special candidates
+                    r.get("special_oi_lookback_hours", 4))
+    for c in cands:
         if free <= 0:
             break
         if c["symbol"] in state:                 # never double-up on a coin
             continue
         if tradable and c["symbol"] not in tradable:   # not listed on this exchange -> would -1121; skip
             continue
-        if r.get("special_require_oi_rising", False):   # OI-rising gate — fresh money must back the move
-            rising = t.oi_rising(c["symbol"], r.get("oi_gate_pct", 2.0), r.get("oi_gate_lookback_min", 45))
-            if rising is None and r.get("oi_fail_closed", True):   # data unavailable -> FAIL-CLOSED
-                log(f"special skip {c['symbol']}: OI data unavailable after retry "
-                    f"(fail-closed: no OI confirmation, no trade)")
+        if r.get("special_require_oi_rising", False):   # OI gate — fresh money must back the move
+            # 4h CROSS-EXCHANGE OI (validated): Coinalyze -> Binance fallback -> None (fail-closed).
+            # NOTE: replaces the old 45m Binance oi_rising gate (45m/1h did NOT work for specials).
+            hrs = float(r.get("special_oi_lookback_hours", 4))
+            need = float(r.get("special_oi_pct", 2.0))
+            chg, src = coinalyze.oi_change(c["symbol"], hrs, t)
+            if chg is None:                             # both Coinalyze AND Binance failed
+                if r.get("special_oi_fail_closed", r.get("oi_fail_closed", True)):
+                    log(f"special skip {c['symbol']}: OI unavailable (Coinalyze+Binance both failed) -> fail-closed")
+                    continue
+            elif chg < need:
+                log(f"special skip {c['symbol']}: OI {chg:+.1f}% over {hrs:g}h [{src}] (needs >= +{need:g}%)")
                 continue
-            if rising is False:
-                log(f"special skip {c['symbol']}: OI not rising >= {r.get('oi_gate_pct', 2.0)}% "
-                    f"in {r.get('oi_gate_lookback_min', 45)}m (no fresh money)")
-                continue
+            else:
+                log(f"special {c['symbol']}: OI {chg:+.1f}% over {hrs:g}h [{src}] -> fresh money confirmed")
         usdt = _open_size(t, r, cap_now)         # 10% of capital, capped by free margin
         if usdt < min_usdt:                      # nothing left even for a priority special
             log(f"special skip {c['symbol']}: only {usdt:.2f} USDT free (< {min_usdt} min)")

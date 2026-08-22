@@ -36,9 +36,13 @@
   "max_trades_per_batch": 3,
 
   "_oi_gate_note": "OI-rising entry filter. To REVERSE to pre-OI behaviour: special -> set special_require_oi_rising=false; normal -> set normal_require_oi_rising=false AND normal_trend_filter=true.",
+  "_oi_source_note": "GAINER and SPECIAL now use CROSS-EXCHANGE OI (Coinalyze) over a 4h lookback, via trader/coinalyze.py. Fallback chain per check: Coinalyze -> Binance -> fail-closed (no trade). Validated: cross-exchange 4h OI beats Binance-only; 1h/45m lookbacks do NOT work. NORMAL still uses the Binance 45m oi_rising gate below (oi_gate_pct / oi_gate_lookback_min) — unchanged.",
   "oi_gate_pct": 2.0,
   "oi_gate_lookback_min": 45,
   "special_require_oi_rising": true,
+  "special_oi_lookback_hours": 4,
+  "special_oi_pct": 2.0,
+  "special_oi_fail_closed": true,
   "normal_require_oi_rising": true,
   "normal_trend_filter": false,
   "_oi_fail_closed_note": "When OI data can't be fetched (after 1 retry), FAIL CLOSED: skip the trade (never trade without OI confirmation). Set false to revert to the old fail-OPEN behaviour (trade anyway on OI outage).",
