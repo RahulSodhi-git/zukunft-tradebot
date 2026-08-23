@@ -30,5 +30,6 @@ deploy.log
 deploy_compile.err
 special_tp_lock.json
 gainer_prev_top.json
+reentry_state.json
 close_requests.json
 *_backup_*

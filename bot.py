@@ -35,6 +35,8 @@ RECENT_OPENS = []  # timestamps of recent opens (spreads new trades out over tim
 LAST_NORMAL_CLOSE = [0.0]  # epoch of the most recent NORMAL-trade close -> global 'rest' timer
 SPECIAL_TP_LOCK = {}       # coin -> epoch of a +100% special TP; blocks re-entry (both dirs) for 24h
 SPECIAL_TP_FILE = "special_tp_lock.json"   # persisted so the 24h lock survives bot restarts
+REENTRY_FILE = "reentry_state.json"        # persists LAST_CLOSE + LOSS_TIMES so the cooldown, the 6h
+#                                            post-loss lockout, and the 2-loss ban survive restarts/deploys
 GAINER_PREV_TOP = None     # symbols in the top-N gainers at the PREVIOUS 15m bar (None = not seeded)
 GAINER_LAST_BAR = [0]      # the 15m bar we last evaluated (entries fire once per closed bar)
 GAINER_PREV_FILE = "gainer_prev_top.json"  # persisted so a restart doesn't re-fire stale crossings
@@ -150,6 +152,33 @@ def _load_special_tp_lock():
             SPECIAL_TP_LOCK = {k: float(v) for k, v in json.load(open(SPECIAL_TP_FILE)).items()}
     except Exception:
         SPECIAL_TP_LOCK = {}
+
+
+def _load_reentry():
+    """Restore LAST_CLOSE (re-entry cooldown + 6h post-loss lockout + post-win rule) and LOSS_TIMES
+    (2-loss ban) on startup, so those guards survive a bot restart / deploy — the same way the
+    +100%-TP lock already does. Without this, a deploy inside a lockout window would forget it."""
+    global LAST_CLOSE, LOSS_TIMES
+    try:
+        if os.path.exists(REENTRY_FILE):
+            d = json.load(open(REENTRY_FILE))
+            LAST_CLOSE = {k: tuple(v) for k, v in (d.get("last_close") or {}).items()}
+            LOSS_TIMES = {k: [float(x) for x in v] for k, v in (d.get("loss_times") or {}).items()}
+    except Exception:
+        pass
+
+
+def _save_reentry():
+    """Persist LAST_CLOSE + LOSS_TIMES. Prunes entries well past any rule window (24h / 48h, both far
+    beyond the 6h lockout and 24h ban) so the file stays tiny. Called on every trade close."""
+    try:
+        now = time.time()
+        lc = {k: list(v) for k, v in LAST_CLOSE.items() if v and now - v[0] < 86_400}
+        lt = {k: [x for x in v if now - x < 172_800] for k, v in LOSS_TIMES.items()}
+        lt = {k: v for k, v in lt.items() if v}
+        json.dump({"last_close": lc, "loss_times": lt}, open(REENTRY_FILE, "w"))
+    except Exception as e:
+        log(f"reentry-state save failed: {e}")
 
 
 def _mark_special_tp(symbol):
@@ -415,6 +444,7 @@ def _record_close(pos, symbol, exit_price, reason, t=None):
         if loss:
             _record_loss(symbol)
         LAST_CLOSE[symbol] = (time.time(), pos.get("timeframe", "4h"), not loss)  # re-entry cooldown + won flag
+        _save_reentry()                                   # persist cooldown/loss-lockout/ban across restarts
         if pos.get("special") and str(reason).startswith("special TP"):   # +100% climax booked
             _mark_special_tp(symbol)                          # 24h lockout (both dirs), survives restarts
             log(f"{symbol}: +100% special TP -> locked out of new specials (both directions) "
@@ -1145,6 +1175,7 @@ def run_auto(capital, max_coins=None):
     from autobot import scan_and_rank, UNIVERSE
     t = BinanceTrader()
     _load_special_tp_lock()                            # restore the 24h +100%-TP lockouts across restart
+    _load_reentry()                                    # restore cooldown / 6h loss-lockout / 2-loss ban
     _load_gainer_prev()                                # restore the last top-N list (no stale crossings)
     try:                                               # keep bot.pid == the live process so the
         open("bot.pid", "w").write(str(os.getpid()))   # dashboard shows 'running' (bot is a service now)
