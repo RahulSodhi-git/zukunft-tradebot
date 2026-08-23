@@ -986,6 +986,9 @@ def _do_special_trades(t, r, state, cap_now, seen, total_cap):
             break
         if c["symbol"] in state:                 # never double-up on a coin
             continue
+        if r.get("special_long_only", True) and c["direction"] < 0:   # specials are LONG-ONLY:
+            log(f"special skip {c['symbol']}: SHORT (special is long-only)")   # shorts lost in every
+            continue                                                  # analysis (live + 60d OOS)
         if tradable and c["symbol"] not in tradable:   # not listed on this exchange -> would -1121; skip
             continue
         if r.get("special_require_oi_rising", False):   # OI gate — fresh money must back the move

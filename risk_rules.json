@@ -76,6 +76,8 @@
   "gainer_partial_at_margin": 25.0,
   "gainer_partial_frac": 0.5,
 
+  "_special_long_only_note": "Specials are LONG-ONLY: short specials lost money in every analysis (live trade history AND a 60-day out-of-sample backtest: shorts -5% to -8% per trade vs longs ~breakeven-to-positive). The volume-spike 'short' direction is dropped. Set false to re-enable shorts.",
+  "special_long_only": true,
   "special_enabled": true,
   "special_slots": 2,
   "special_leverage_min": 5,
