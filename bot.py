@@ -136,6 +136,9 @@ def _on_cooldown(symbol, r):
     if won:                                # after a WINNING close, wait longer -> don't re-chase the
         cooldown_min = max(cooldown_min,   # coin's reversal (validated: 0-6h post-win re-entry loses).
                            r.get("reentry_after_win_hours", 6) * 60)
+    else:                                  # after a LOSING close, lock the coin out of ALL strategies
+        cooldown_min = max(cooldown_min,   # (gainer/special/normal share LAST_CLOSE) -> no cross-strategy
+                           r.get("reentry_after_loss_hours", 6) * 60)   # re-chase of a coin that just lost
     return (time.time() - closed_at) < cooldown_min * 60
 
 
