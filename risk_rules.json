@@ -47,6 +47,18 @@
   "special_oi_fail_closed": true,
   "normal_require_oi_rising": true,
   "normal_trend_filter": false,
+
+  "_normal_strategy_filters_note": "PER-STRATEGY policy for NORMAL trades. 'on' = trade always; 'stop' = strategy disabled; 'btc24' = only open when BTC rolling-24h >= normal_strategy_btc24_min_pct. Any strategy NOT listed here uses normal_strategy_default ('on'), so unlisted strategies (Awesome Oscillator, Price vs 200 EMA, Supertrend, etc.) stay always-on until you bucket them. Basis: 60d+live results — Williams %R persistent loser (-$373); Parabolic SAR/EMA Fast/TRIX regime-fragile (drag on red BTC); MACD/Momentum robust in both regimes. Edit any line to rebucket; reversible.",
+  "normal_strategy_filters": {
+    "MACD (12/26/9)": "on",
+    "Momentum (ROC-14)": "on",
+    "Parabolic SAR": "btc24",
+    "EMA Fast (9/21)": "btc24",
+    "TRIX (15,9)": "btc24",
+    "Williams %R (14)": "stop"
+  },
+  "normal_strategy_default": "on",
+  "normal_strategy_btc24_min_pct": 0.0,
   "_oi_fail_closed_note": "When OI data can't be fetched (after 1 retry), FAIL CLOSED: skip the trade (never trade without OI confirmation). Set false to revert to the old fail-OPEN behaviour (trade anyway on OI outage).",
   "oi_fail_closed": true,
   "open_batch_window_min": 30,

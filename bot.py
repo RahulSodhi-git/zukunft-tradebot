@@ -339,6 +339,17 @@ def _btc_regime_ok(r, kind):
     return True
 
 
+def _normal_strategy_policy(name, r):
+    """PER-STRATEGY policy for the NORMAL book (config-driven, reversible):
+      'on'    -> trade always (no BTC gate)          e.g. MACD, Momentum
+      'stop'  -> strategy disabled, never opens      e.g. Williams %R
+      'btc24' -> only when BTC rolling-24h >= normal_strategy_btc24_min_pct   e.g. Parabolic SAR, EMA Fast, TRIX
+    Any strategy NOT listed in normal_strategy_filters uses normal_strategy_default (default 'on'),
+    so unlisted strategies keep their current always-on behaviour until you bucket them."""
+    fmap = r.get("normal_strategy_filters") or {}
+    return fmap.get(name, r.get("normal_strategy_default", "on"))
+
+
 def _do_gainer_trades(t, r, state, cap_now, total_cap):
     """Fill the GAINER slots from top-10-gainers crossings that pass the 4h OI gate."""
     if not r.get("gainer_enabled", True):
@@ -715,6 +726,26 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                      f"{'long' if sig > 0 else 'short'}, but only {conf} strategies agreed "
                      f"(needs at least {need}).")
             else:
+                # --- PER-STRATEGY normal filter (config-driven): stop losers, gate some behind
+                #     BTC's rolling-24h regime, leave the rest always-on. See _normal_strategy_policy. ---
+                pol = _normal_strategy_policy(name, r)
+                if pol == "stop":
+                    log(f"{symbol}: {name} is disabled for normal trades (policy=stop) -> skip")
+                    note(f"Skipped {_coin(symbol)} - the {name} strategy is turned off.")
+                    return
+                if pol == "btc24":
+                    need_btc = float(r.get("normal_strategy_btc24_min_pct", 0.0))
+                    pct = _btc_24h_change(r)
+                    if pct is None:
+                        if r.get("btc24_fail_closed", False):
+                            log(f"{symbol}: {name} needs BTC 24h (unavailable) -> fail-closed skip")
+                            return
+                        log(f"{symbol}: {name} BTC 24h unavailable -> fail-open (gate skipped)")
+                    elif pct < need_btc:
+                        log(f"{symbol}: {name} gated -> BTC 24h {pct:+.2f}% < +{need_btc:g}% -> skip")
+                        note(f"Skipped {_coin(symbol)} - {name} only trades when Bitcoin's 24h move is "
+                             f"above {need_btc:g}% (it's {pct:+.1f}% now).")
+                        return
                 if r.get("normal_trend_filter", True):    # daily-trend filter (OFF when replaced by OI gate)
                     htf = _HIGHER_TF.get(timeframe, "1d")
                     try:
