@@ -104,18 +104,67 @@ class BinanceTrader:
         except Exception:
             pass
 
-    def futures_market_order(self, symbol, side, usdt_amount, leverage=1):
-        """side = BUY (long) or SELL (short)."""
+    def futures_market_order(self, symbol, side, usdt_amount, leverage=1, split=True):
+        """Open a MARKET position for a (usdt_amount margin x leverage) notional.
+
+        Binance caps a SINGLE market order at the symbol's MARKET_LOT_SIZE maxQty. If the intended
+        quantity exceeds that, the old code silently shrank the order (so a cheap coin got far less
+        than the 10%-of-capital rule intended, while the bot still recorded the full size). With
+        split=True we place the intended quantity in MULTIPLE market orders (each <= maxQty) so the
+        FULL size is deployed. Returns a summary dict with the ACTUAL filled qty / notional / margin,
+        so the caller records the REAL margin used (not the intended amount). split=False restores the
+        old single-capped-order behaviour."""
+        sym = symbol.upper()
         if self.dry_run:
             return {"dry_run": True,
-                    "would": f"FUTURES {side} {usdt_amount} USDT of {symbol} at {leverage}x"}
-        self._set_isolated(symbol)                       # isolated margin: one trade can't drain the wallet
-        self.fut.futures_change_leverage(symbol=symbol.upper(), leverage=leverage)
-        qty = self._fut_qty(symbol, usdt_amount, leverage)
-        if qty <= 0:
-            raise ValueError(f"{symbol}: computed quantity below the exchange minimum — skipped")
-        return self.fut.futures_create_order(symbol=symbol.upper(), side=side.upper(),
-                                             type="MARKET", quantity=qty)
+                    "would": f"FUTURES {side} {usdt_amount} USDT of {sym} at {leverage}x"}
+        self._set_isolated(sym)                          # isolated margin: one trade can't drain the wallet
+        self.fut.futures_change_leverage(symbol=sym, leverage=leverage)
+        price = float(self.fut.futures_symbol_ticker(symbol=sym)["price"])
+        step_s, min_s, max_s = self._mkt_lot(sym)
+        step, mn, mx = float(step_s), float(min_s), float(max_s)
+        decimals = max(0, -Decimal(step_s).normalize().as_tuple().exponent)
+
+        def _floor(q):
+            return round(math.floor(q / step + 1e-9) * step, decimals) if step > 0 else round(q, decimals)
+
+        total_qty = _floor((usdt_amount * leverage) / price)
+        if total_qty < mn:
+            raise ValueError(f"{sym}: computed quantity below the exchange minimum — skipped")
+        per_order = _floor(mx)
+        # build the chunk list (one order if it already fits, or split into <=maxQty pieces)
+        if not split:
+            chunks, remaining = [min(total_qty, per_order)], 0.0   # OLD behaviour: single order, capped at maxQty
+        elif total_qty <= per_order:
+            chunks, remaining = [total_qty], 0.0
+        else:
+            chunks, remaining = [], total_qty
+            while remaining >= mn and len(chunks) < 50:   # 50-chunk backstop (never silently drop size)
+                q = _floor(min(remaining, per_order))
+                if q < mn:
+                    break
+                chunks.append(q)
+                remaining = round(remaining - q, decimals)
+
+        filled_qty, cum_quote, placed, last = 0.0, 0.0, 0, None
+        for i, q in enumerate(chunks, 1):
+            try:
+                o = self.fut.futures_create_order(symbol=sym, side=side.upper(), type="MARKET", quantity=q)
+                last = o; placed += 1
+                eq = float(o.get("executedQty") or q)
+                cq = float(o.get("cumQuote") or 0) or eq * price
+                filled_qty += eq; cum_quote += cq
+            except Exception as e:                        # bracket / margin limit hit -> keep what filled
+                print(f"{sym}: order chunk {i}/{len(chunks)} rejected ({e}) — keeping filled portion", flush=True)
+                break
+        if filled_qty <= 0:
+            raise ValueError(f"{sym}: no quantity filled — order rejected")
+        if remaining >= mn:                               # hit the 50-chunk backstop: report, never hide it
+            print(f"{sym}: WARNING order capped at 50 chunks — {remaining:g} qty not placed", flush=True)
+        return {"filled_qty": filled_qty, "notional": cum_quote,
+                "avg_price": (cum_quote / filled_qty if filled_qty else price),
+                "margin": (cum_quote / leverage if leverage else cum_quote),
+                "chunks": placed, "intended_qty": total_qty, "order": last}
 
     def close_futures(self, symbol):
         for p in self.fut.futures_position_information(symbol=symbol.upper()):

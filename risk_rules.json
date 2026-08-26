@@ -28,6 +28,9 @@
   "check_interval_seconds": 120,
   "watch_interval_seconds": 1,
 
+  "_order_chunking_note": "Binance caps a single market order at the symbol's MARKET_LOT_SIZE maxQty. Cheap/volatile coins (gainer/special targets like PORTAL/ZETA/KAS) hit this cap, so the bot used to open FAR less than the 10%-of-capital rule intended while still recording the full size. With order_chunking_enabled the intended qty is placed in multiple market orders (<=maxQty each) so the full size is deployed, and the trade 'size' is set to the REAL margin read back from the fill (dashboard + history now match Binance). Set false to revert to single-capped orders.",
+  "order_chunking_enabled": true,
+
   "trade_pct_of_capital": 0.10,
   "min_trade_usdt": 5.0,
   "rest_after_close_min": 5.0,
