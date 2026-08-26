@@ -76,6 +76,14 @@
   "gainer_partial_at_margin": 25.0,
   "gainer_partial_frac": 0.5,
 
+  "_btc24_note": "TOGGLEABLE BTC rolling-24h regime gate. A strategy only opens NEW trades when BTC's trailing-24h move (hourly close vs 24h-ago close) is >= its min_pct. Turn each on/off anytime via *_btc24_filter. Backtest (60d): BTC>=+2% raises gainer per-trade quality (day-blocked +4.7%) and cuts special floor-stops; BTC>=0% is weak. Chosen live: gainer>=0%, special>=1%. FAIL-OPEN on BTC-data outage (set btc24_fail_closed=true to block instead). Cache TTL btc24_cache_seconds.",
+  "gainer_btc24_filter": true,
+  "gainer_btc24_min_pct": 0.0,
+  "special_btc24_filter": true,
+  "special_btc24_min_pct": 1.0,
+  "btc24_fail_closed": false,
+  "btc24_cache_seconds": 300,
+
   "_special_long_only_note": "Specials are LONG-ONLY: short specials lost money in every analysis (live trade history AND a 60-day out-of-sample backtest: shorts -5% to -8% per trade vs longs ~breakeven-to-positive). The volume-spike 'short' direction is dropped. Set false to re-enable shorts.",
   "special_long_only": true,
   "special_enabled": true,

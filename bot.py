@@ -290,6 +290,55 @@ def _gainer_oi_ok(t, symbol, r):
     return True
 
 
+_BTC24 = {"ts": 0.0, "pct": None}          # tiny cache so we don't refetch BTC every candidate
+
+
+def _btc_24h_change(r):
+    """BTC's ROLLING 24h % move, from hourly closes: close(now) vs close(24h ago). This mirrors the
+    backtested signal exactly and is causally available at entry (unlike the day's finished candle).
+    Cached ~5 min so a single cycle makes at most one fetch. Returns a float, or None if BTC data is
+    briefly unavailable (keeps the last good value if we have one)."""
+    now = time.time()
+    if _BTC24["pct"] is not None and (now - _BTC24["ts"]) < float(r.get("btc24_cache_seconds", 300)):
+        return _BTC24["pct"]
+    try:
+        df = get_ohlcv("BTCUSDT", "1h", 30, closed_only=True)   # completed 1h candles
+        if len(df) < 25:
+            return _BTC24["pct"]                                # too short — keep last good value
+        c_now = float(df["close"].iloc[-1]); c_ago = float(df["close"].iloc[-25])   # 24 bars back
+        if c_ago <= 0:
+            return _BTC24["pct"]
+        _BTC24["pct"] = (c_now / c_ago - 1) * 100
+        _BTC24["ts"] = now
+        return _BTC24["pct"]
+    except Exception as e:
+        log(f"BTC 24h fetch failed: {e}")
+        return _BTC24["pct"]                                    # last good value, or None if never got one
+
+
+def _btc_regime_ok(r, kind):
+    """TOGGLEABLE BTC rolling-24h regime gate for a whole strategy. `kind` is 'gainer' or 'special'.
+    Only lets that strategy trade when BTC's trailing-24h move >= <kind>_btc24_min_pct.
+      toggle:     <kind>_btc24_filter  (default OFF — set true to enable)
+      threshold:  <kind>_btc24_min_pct (gainer 0%, special 1%)
+    FAIL-OPEN: if BTC data can't be fetched we DON'T block trading (the OI gate is the real safety
+    gate; this is a regime preference). Set btc24_fail_closed=true to block instead."""
+    if not r.get(f"{kind}_btc24_filter", False):
+        return True
+    need = float(r.get(f"{kind}_btc24_min_pct", 0.0))
+    pct = _btc_24h_change(r)
+    if pct is None:
+        if r.get("btc24_fail_closed", False):
+            log(f"{kind}: BTC 24h unavailable -> fail-closed (skip {kind} entries this cycle)")
+            return False
+        log(f"{kind}: BTC 24h unavailable -> fail-open (regime filter skipped this cycle)")
+        return True
+    if pct < need:
+        log(f"{kind}: BTC 24h {pct:+.2f}% < +{need:g}% -> hold off on new {kind} entries")
+        return False
+    return True
+
+
 def _do_gainer_trades(t, r, state, cap_now, total_cap):
     """Fill the GAINER slots from top-10-gainers crossings that pass the 4h OI gate."""
     if not r.get("gainer_enabled", True):
@@ -298,9 +347,11 @@ def _do_gainer_trades(t, r, state, cap_now, total_cap):
                total_cap - len(state))
     if free <= 0:
         return
-    cands = _gainer_candidates(r, state)
+    cands = _gainer_candidates(r, state)                # ALWAYS run: advances the top-list every bar
     if not cands:
         return
+    if not _btc_regime_ok(r, "gainer"):                 # BTC rolling-24h regime gate (toggleable, >=0%)
+        return                                          # (after the list update -> no stale-crossing burst)
     coinalyze.prime([c["symbol"] for c in cands],       # one batched OI request for all candidates
                     r.get("gainer_oi_lookback_hours", 4))
     min_usdt = r.get("min_trade_usdt", 5.0)
@@ -973,6 +1024,8 @@ def _do_special_trades(t, r, state, cap_now, seen, total_cap):
                                                if v.get("special") and not v.get("gainer")),
                total_cap - len(state))          # gainers have their OWN slots, don't count here
     if free <= 0:
+        return
+    if not _btc_regime_ok(r, "special"):        # BTC rolling-24h regime gate (toggleable, >=1%)
         return
     if len(seen) > 1000:
         seen.clear()
