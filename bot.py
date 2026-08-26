@@ -93,6 +93,18 @@ def _filled_margin(res, fallback):
     return fallback
 
 
+def _fill_entry(res, fallback):
+    """The REAL average fill price (VWAP of all chunks) — this is exactly what Binance stores as the
+    position entryPrice. We use it as our entry and place the stop relative to it, so the dashboard
+    P&L and the -20% floor are measured from the true entry, not the pre-order ticker."""
+    try:
+        if isinstance(res, dict) and res.get("avg_price") and float(res["avg_price"]) > 0:
+            return float(res["avg_price"])
+    except Exception:
+        pass
+    return fallback
+
+
 def _capital_now(t, fallback):
     """The capital base the bot sizes off. If a Trading Capital is set on the dashboard
     (ui_settings.json -> trading_capital), the bot trades ONLY that slice and COMPOUNDS it with its own
@@ -804,8 +816,10 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 res = t.futures_market_order(symbol, "BUY" if sig > 0 else "SELL", usdt, leverage,
                                              split=r.get("order_chunking_enabled", True))
                 size = _filled_margin(res, usdt)               # REAL margin deployed (post-chunk fill)
+                entry = _fill_entry(res, price)                # REAL average fill (= Binance entryPrice)
+                sl = entry * (1 - slp / 100) if sig > 0 else entry * (1 + slp / 100)   # keep the stop distance off the true entry
                 stops = t.place_stops(symbol, sig, None, sl)   # hard SL only; trailing runs in the loop
-                state[symbol] = {"side": sig, "entry": price, "sl": sl, "peak": price,
+                state[symbol] = {"side": sig, "entry": entry, "sl": sl, "peak": entry,
                                  "trail_pct": slp, "strategy": name, "timeframe": timeframe,
                                  "leverage": leverage, "size": size, "open_time": time.strftime("%Y-%m-%d %H:%M"),
                                  "open_epoch": time.time(),
@@ -814,10 +828,10 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 save_state(state)
                 cap_note = f" (intended {usdt})" if abs(size - usdt) > 0.01 else ""
                 log(f"OPEN {symbol} {'LONG' if sig > 0 else 'SHORT'} {size}USDT{cap_note} {leverage}x(auto) "
-                    f"via {name} (+{ret:.0f}%, {ntr} trades, {conf} agree) | entry {price:.4f} "
+                    f"via {name} (+{ret:.0f}%, {ntr} trades, {conf} agree) | entry {entry:.4f} "
                     f"SL {sl:.4f}(-{slp}%) | trailing {slp}% | stops: {stops}")
                 note(f"Opened a {'LONG (betting up)' if sig > 0 else 'SHORT (betting down)'} trade on "
-                     f"{_coin(symbol)} at {price:.6g} with {usdt} USDT. Chose the {name} strategy "
+                     f"{_coin(symbol)} at {entry:.6g} with {size} USDT. Chose the {name} strategy "
                      f"because it scored best in the backtest (+{ret:.0f}%), and {conf} strategies "
                      f"agreed on this direction. Safety stop-loss placed at {sl:.6g} ({slp}% away).")
 
@@ -829,12 +843,13 @@ def _open_news_trade(t, symbol, direction, usdt, r, state, headline):
         guards.check_order(symbol, usdt, leverage)
         price = t.futures_price(symbol)
         sl_pct = r.get("news_stop_loss_pct", 3.0)
-        sl = price * (1 - sl_pct / 100) if direction > 0 else price * (1 + sl_pct / 100)
         res = t.futures_market_order(symbol, "BUY" if direction > 0 else "SELL", usdt, leverage,
                                      split=r.get("order_chunking_enabled", True))
         size = _filled_margin(res, usdt)                            # REAL margin deployed (post-chunk fill)
+        entry = _fill_entry(res, price)                            # REAL average fill (= Binance entryPrice)
+        sl = entry * (1 - sl_pct / 100) if direction > 0 else entry * (1 + sl_pct / 100)
         stops = t.place_stops(symbol, direction, None, sl)
-        state[symbol] = {"side": direction, "entry": price, "sl": sl, "peak": price,
+        state[symbol] = {"side": direction, "entry": entry, "sl": sl, "peak": entry,
                          "trail_pct": sl_pct, "news": True, "headline": headline,
                          "leverage": leverage, "size": size, "timeframe": "4h",
                          "open_time": time.strftime("%Y-%m-%d %H:%M"),
@@ -842,7 +857,7 @@ def _open_news_trade(t, symbol, direction, usdt, r, state, headline):
         save_state(state)
         log(f"NEWS TRADE {symbol} {'LONG' if direction > 0 else 'SHORT'} {size}USDT {leverage}x | {headline}")
         note(f"Opened a NEWS trade: {'LONG' if direction > 0 else 'SHORT'} on {_coin(symbol)} at "
-             f"{price:.6g}, triggered by the headline: \"{headline}\". Stop-loss at {sl:.6g}.")
+             f"{entry:.6g}, triggered by the headline: \"{headline}\". Stop-loss at {sl:.6g}.")
         return True
     except guards.RiskError as e:
         log(f"news trade blocked ({symbol}): {e}")
@@ -1022,13 +1037,15 @@ def _open_special_trade(t, symbol, direction, usdt, r, state, reason, gainer=Fal
         tgt_margin = r.get("special_target_margin_pct", 100.0)
         sl_pct = stop_margin / lev                                  # price move for a -20% margin loss
         tgt_pct = tgt_margin / lev                                  # price move for a +100% margin gain (full close)
-        sl = price * (1 - sl_pct / 100) if direction > 0 else price * (1 + sl_pct / 100)
         res = t.futures_market_order(symbol, "BUY" if direction > 0 else "SELL", usdt, lev,
                                      split=r.get("order_chunking_enabled", True))
         size = _filled_margin(res, usdt)                           # REAL margin deployed (post-chunk fill)
+        entry = _fill_entry(res, price)                            # REAL average fill (= Binance entryPrice)
+        # stop is measured off the ACTUAL average entry, so -20% margin is exactly -20% of margin
+        sl = entry * (1 - sl_pct / 100) if direction > 0 else entry * (1 + sl_pct / 100)
         t.cancel_open_orders(symbol)                                # clear any leftover order -> avoids -4130
         stops = t.place_stops(symbol, direction, None, sl)          # hard stop = -20% of margin, on the exchange
-        state[symbol] = {"side": direction, "entry": price, "sl": sl, "peak": price,
+        state[symbol] = {"side": direction, "entry": entry, "sl": sl, "peak": entry,
                          "special": True, "leverage": lev, "size": size, "timeframe": "1h",
                          "target_pct": tgt_pct, "target_margin": tgt_margin,
                          "peak_margin": 0.0, "rung": 0,
@@ -1058,7 +1075,7 @@ def _open_special_trade(t, symbol, direction, usdt, r, state, reason, gainer=Fal
                   f"+{r.get('gainer_partial_at_margin', 25.0):.0f}% profit on margin, and the rest runs. "
                   ) if gainer else ""
         note(f"Opened a {kind} {'LONG' if direction > 0 else 'SHORT'} trade on {_coin(symbol)} at "
-             f"{price:.6g} ({lev}x), because - {reason}. Hard stop -{stop_margin:.0f}% of margin. {p_note}"
+             f"{entry:.6g} ({lev}x), because - {reason}. Hard stop -{stop_margin:.0f}% of margin. {p_note}"
              f"As profit grows the stop ladders up: {ladder_note}, and it "
              f"books the whole trade at +{tgt_margin:.0f}% profit on margin.")
         return True
