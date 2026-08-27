@@ -146,54 +146,59 @@ class BinanceTrader:
                 chunks.append(q)
                 remaining = round(remaining - q, decimals)
 
-        filled_qty, cum_quote, placed, last = 0.0, 0.0, 0, None
+        base_amt, _ = self._position_amt_entry(sym)       # baseline (one-per-coin guard -> normally 0)
+        placed, last = 0, None
         for i, q in enumerate(chunks, 1):
             try:
-                o = self.fut.futures_create_order(symbol=sym, side=side.upper(), type="MARKET", quantity=q)
-                last = o; placed += 1
-                eq = float(o.get("executedQty") or q)
-                cq = float(o.get("cumQuote") or 0) or eq * price
-                filled_qty += eq; cum_quote += cq
-            except Exception as e:                        # bracket / margin limit hit -> keep what filled
-                print(f"{sym}: order chunk {i}/{len(chunks)} rejected ({e}) — keeping filled portion", flush=True)
-                break
-        if filled_qty <= 0:
-            raise ValueError(f"{sym}: no quantity filled — order rejected")
+                last = self.fut.futures_create_order(symbol=sym, side=side.upper(), type="MARKET", quantity=q)
+                placed += 1
+            except Exception as e:
+                # NEVER trust the order response/exception for the fill: a -1007 'execution status
+                # unknown' (or an async ack) can fill server-side anyway. The POSITION read below decides.
+                print(f"{sym}: order chunk {i}/{len(chunks)} raised ({e}) — verifying via position", flush=True)
         if remaining >= mn:                               # hit the 50-chunk backstop: report, never hide it
             print(f"{sym}: WARNING order capped at 50 chunks — {remaining:g} qty not placed", flush=True)
-        return {"filled_qty": filled_qty, "notional": cum_quote,
-                "avg_price": (cum_quote / filled_qty if filled_qty else price),
-                "margin": (cum_quote / leverage if leverage else cum_quote),
+        # SOURCE OF TRUTH = the resulting POSITION. Binance/testnet market orders report executedQty
+        # async (the create response often shows '0'), so we READ the position — this is the fix for the
+        # old 'no quantity filled' false-negative that opened untracked (orphaned) positions.
+        amt, entry = base_amt, price
+        for _ in range(12):                               # poll up to ~6s for the fill to settle
+            time.sleep(0.5)
+            a, e = self._position_amt_entry(sym)
+            if abs(a - base_amt) > 0:
+                amt, entry = a, (e or price)
+                break
+        filled_qty = abs(amt - base_amt)
+        if filled_qty <= 0:                               # genuinely nothing filled -> real rejection
+            raise ValueError(f"{sym}: no fill detected on the exchange after placing — treated as rejected")
+        notional = filled_qty * entry
+        return {"filled_qty": filled_qty, "notional": notional, "avg_price": entry,
+                "margin": (notional / leverage if leverage else notional),
                 "chunks": placed, "intended_qty": total_qty, "order": last}
 
     def close_futures(self, symbol):
-        for p in self.fut.futures_position_information(symbol=symbol.upper()):
-            amt = float(p["positionAmt"])
-            if amt != 0:
-                if self.dry_run:
-                    return {"dry_run": True, "would": f"CLOSE {symbol} ({amt})"}
-                side = "SELL" if amt > 0 else "BUY"
-                return self.fut.futures_create_order(symbol=symbol.upper(), side=side,
-                                                     type="MARKET", quantity=abs(amt), reduceOnly=True)
-        return {"info": f"No open futures position for {symbol}."}
+        amt, _ = self._position_amt_entry(symbol)
+        if amt == 0:
+            return {"info": f"No open futures position for {symbol}."}
+        if self.dry_run:
+            return {"dry_run": True, "would": f"CLOSE {symbol} ({amt})"}
+        side = "SELL" if amt > 0 else "BUY"
+        return {"closed_qty": self._reduce_only(symbol, side, abs(amt))}   # chunked <=maxQty
 
     def partial_close(self, symbol, fraction):
-        """Market-close a FRACTION (0<f<=1) of the open futures position (reduceOnly).
-        Used by special trades to bank 50%/75% profit while letting the rest run."""
+        """Market-close a FRACTION (0<f<=1) of the open futures position (reduceOnly), split into
+        <=maxQty chunks. Used by gainer/special to bank 50% while letting the rest run."""
         fraction = max(0.0, min(float(fraction), 1.0))
-        for p in self.fut.futures_position_information(symbol=symbol.upper()):
-            amt = float(p["positionAmt"])
-            if amt == 0:
-                continue
-            if self.dry_run:
-                return {"dry_run": True, "would": f"CLOSE {fraction*100:.0f}% of {symbol} ({amt})"}
-            side = "SELL" if amt > 0 else "BUY"
-            qty = round(abs(amt) * fraction, self._qty_precision(symbol))
-            if qty <= 0:
-                return {"info": f"{symbol}: fraction too small to close a valid quantity."}
-            return self.fut.futures_create_order(symbol=symbol.upper(), side=side,
-                                                 type="MARKET", quantity=qty, reduceOnly=True)
-        return {"info": f"No open futures position for {symbol}."}
+        amt, _ = self._position_amt_entry(symbol)
+        if amt == 0:
+            return {"info": f"No open futures position for {symbol}."}
+        if self.dry_run:
+            return {"dry_run": True, "would": f"CLOSE {fraction*100:.0f}% of {symbol} ({amt})"}
+        side = "SELL" if amt > 0 else "BUY"
+        qty = round(abs(amt) * fraction, self._qty_precision(symbol))
+        if qty <= 0:
+            return {"info": f"{symbol}: fraction too small to close a valid quantity."}
+        return {"partial_closed_qty": self._reduce_only(symbol, side, qty)}   # chunked <=maxQty
 
     def _qty_precision(self, symbol):
         for s in self.fut.futures_exchange_info()["symbols"]:
@@ -219,30 +224,69 @@ class BinanceTrader:
         except Exception:
             return False
 
+    def _position_amt_entry(self, symbol):
+        """(positionAmt, entryPrice) straight from the exchange — the SOURCE OF TRUTH for fills.
+        Returns (0.0, 0.0) if flat or unreachable. Market fills report async and a -1007 timeout can
+        fill server-side, so this — not the create-order response — is what decides whether we filled."""
+        try:
+            for p in self.fut.futures_position_information(symbol=symbol.upper()):
+                amt = float(p.get("positionAmt") or 0)
+                if amt != 0:
+                    return amt, float(p.get("entryPrice") or 0)
+        except Exception:
+            pass
+        return 0.0, 0.0
+
+    def _reduce_only(self, symbol, side, qty, price=None):
+        """Submit reduceOnly close order(s) for `qty`, SPLIT into <=maxQty chunks (Binance caps a
+        single order at MARKET_LOT_SIZE maxQty — the same cap that limits opens). MARKET when price is
+        None, else LIMIT GTC. Raises on the first rejection (caller decides the fallback); returns the
+        quantity it managed to submit."""
+        sym = symbol.upper()
+        step_s, min_s, max_s = self._mkt_lot(sym)
+        step, mn, mx = float(step_s), float(min_s), float(max_s)
+        dec = max(0, -Decimal(step_s).normalize().as_tuple().exponent)
+
+        def _floor(q):
+            return round(math.floor(q / step + 1e-9) * step, dec) if step > 0 else round(q, dec)
+
+        per, remaining, submitted, guard = _floor(mx), _floor(qty), 0.0, 0
+        while remaining >= mn and guard < 80:
+            guard += 1
+            q = _floor(min(remaining, per))
+            if q < mn:
+                break
+            if price is None:
+                self.fut.futures_create_order(symbol=sym, side=side, type="MARKET",
+                                              quantity=q, reduceOnly=True)
+            else:
+                self.fut.futures_create_order(symbol=sym, side=side, type="LIMIT", timeInForce="GTC",
+                                              quantity=q, price=price, reduceOnly=True)
+            remaining = round(remaining - q, dec); submitted += q
+        return submitted
+
     def force_close(self, symbol):
         """Close the WHOLE position and return True only if it's actually flat afterwards.
         Market reduceOnly first; if the exchange rejects it (thin-coin PERCENT_PRICE / -4131),
         retry with a reduce-only LIMIT at the aggressive edge of the allowed price band."""
         sym = symbol.upper()
-        pos = [p for p in self.fut.futures_position_information(symbol=sym)
-               if float(p["positionAmt"]) != 0]
-        if not pos:
+        amt, _ = self._position_amt_entry(sym)
+        if amt == 0:
             return True                                    # already flat
         if self.dry_run:
             return True
-        amt = float(pos[0]["positionAmt"])
         side = "SELL" if amt > 0 else "BUY"
-        qty = round(abs(amt), self._qty_precision(sym))
         try:
-            self.fut.futures_create_order(symbol=sym, side=side, type="MARKET",
-                                          quantity=qty, reduceOnly=True)
-        except Exception:                                  # thin coin rejected the market order
-            try:
-                mark = float(self.fut.futures_mark_price(symbol=sym)["markPrice"])
-                up, dn = self._percent_price_bounds(sym)
-                px = round(mark * (up if side == "BUY" else dn), self._price_precision(sym))
-                self.fut.futures_create_order(symbol=sym, side=side, type="LIMIT", timeInForce="GTC",
-                                              quantity=qty, price=px, reduceOnly=True)
+            self._reduce_only(sym, side, abs(amt))         # MARKET reduceOnly, chunked <=maxQty
+        except Exception:                                  # thin coin rejected the market order(s)
+            try:                                           # aggressive reduceOnly LIMIT for whatever remains
+                a2, _ = self._position_amt_entry(sym)
+                if a2 != 0:
+                    s2 = "SELL" if a2 > 0 else "BUY"
+                    mark = float(self.fut.futures_mark_price(symbol=sym)["markPrice"])
+                    up, dn = self._percent_price_bounds(sym)
+                    px = round(mark * (up if s2 == "BUY" else dn), self._price_precision(sym))
+                    self._reduce_only(sym, s2, abs(a2), price=px)
             except Exception:
                 pass
         time.sleep(1)
