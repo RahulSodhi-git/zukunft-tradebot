@@ -319,23 +319,23 @@ _BTC24 = {"ts": 0.0, "pct": None}          # tiny cache so we don't refetch BTC 
 
 
 def _btc_24h_change(r):
-    """BTC's ROLLING 24h % move, from hourly closes: close(now) vs close(24h ago). This mirrors the
-    backtested signal exactly and is causally available at entry (unlike the day's finished candle).
-    Cached ~5 min so a single cycle makes at most one fetch. Returns a float, or None if BTC data is
-    briefly unavailable (keeps the last good value if we have one)."""
+    """BTC's ROLLING 24h % move — Binance's FUTURES 24h ticker (priceChangePercent), i.e. the exact
+    continuous rolling number the exchange shows, live. Cached ~5 min (btc24_cache_seconds) so a single
+    cycle makes at most one fetch. Returns a float, or the last good value / None if briefly unavailable."""
     now = time.time()
     if _BTC24["pct"] is not None and (now - _BTC24["ts"]) < float(r.get("btc24_cache_seconds", 300)):
         return _BTC24["pct"]
     try:
-        df = get_ohlcv("BTCUSDT", "1h", 30, closed_only=True)   # completed 1h candles
-        if len(df) < 25:
-            return _BTC24["pct"]                                # too short — keep last good value
-        c_now = float(df["close"].iloc[-1]); c_ago = float(df["close"].iloc[-25])   # 24 bars back
-        if c_ago <= 0:
-            return _BTC24["pct"]
-        _BTC24["pct"] = (c_now / c_ago - 1) * 100
+        # Use Binance's FUTURES 24h ticker (priceChangePercent) — the SAME continuous rolling-24h number
+        # shown on the exchange, so the gate and what you see on Binance agree exactly and update live.
+        # (Earlier this used hourly CLOSED candles, which only stepped once an hour -> looked frozen and
+        # lagged the market. Equivalent as a regime signal for the >=0/1/2% thresholds.)
+        from data import _get, FUT_HOSTS
+        tk = _get(FUT_HOSTS, "/fapi/v1/ticker/24hr", {"symbol": "BTCUSDT"})
+        pct = float(tk.get("priceChangePercent"))
+        _BTC24["pct"] = pct
         _BTC24["ts"] = now
-        return _BTC24["pct"]
+        return pct
     except Exception as e:
         log(f"BTC 24h fetch failed: {e}")
         return _BTC24["pct"]                                    # last good value, or None if never got one

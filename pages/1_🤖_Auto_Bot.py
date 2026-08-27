@@ -51,20 +51,16 @@ def request_close(sym):
     except Exception:
         return False
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=30, show_spinner=False)
 def btc_24h_pct():
-    """The SAME rolling-24h BTC % the bot gates trades on — BTCUSDT 1h close now vs 24h ago
-    (mirrors bot._btc_24h_change). Cached 60s so the 10s auto-refresh doesn't refetch each time.
-    Returns a float, or None if BTC data is momentarily unavailable."""
+    """The SAME rolling-24h BTC % the bot gates on (mirrors bot._btc_24h_change): Binance's FUTURES
+    24h ticker (priceChangePercent) — the exact continuous number shown on the exchange. Cached 30s."""
     try:
         if str(ROOT) not in sys.path:
             sys.path.insert(0, str(ROOT))
-        from data import get_ohlcv
-        df = get_ohlcv("BTCUSDT", "1h", 30, closed_only=True)   # completed 1h candles
-        if len(df) < 25:
-            return None
-        c_now = float(df["close"].iloc[-1]); c_ago = float(df["close"].iloc[-25])   # 24 bars back
-        return (c_now / c_ago - 1) * 100 if c_ago > 0 else None
+        from data import _get, FUT_HOSTS
+        tk = _get(FUT_HOSTS, "/fapi/v1/ticker/24hr", {"symbol": "BTCUSDT"})
+        return float(tk.get("priceChangePercent"))
     except Exception:
         return None
 
