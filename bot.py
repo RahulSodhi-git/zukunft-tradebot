@@ -375,6 +375,14 @@ def _normal_strategy_policy(name, r):
     return fmap.get(name, r.get("normal_strategy_default", "on"))
 
 
+def _stopped_strategies(r):
+    """Strategy names whose normal policy is 'stop' — excluded from the scan/pick ENTIRELY so the bot
+    never backtests, ranks, or surfaces them (no wasted evaluation, no 'disabled -> skip' log spam, no
+    coin lost to a disabled top pick). NOTE: btc24-gated strategies are NOT excluded here — they're
+    conditionally allowed and still scanned; the live BTC gate decides them at open time."""
+    return {name for name in STRATEGIES if _normal_strategy_policy(name, r) == "stop"}
+
+
 def _do_gainer_trades(t, r, state, cap_now, total_cap):
     """Fill the GAINER slots from top-10-gainers crossings that pass the 4h OI gate."""
     if not r.get("gainer_enabled", True):
@@ -734,7 +742,8 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 note(f"Skipped {_coin(symbol)} - the market is choppy, not trending "
                      f"(trend strength {cur_adx:.0f}, needs {min_adx}).")
                 return
-        best = pick_best_strategy(df, min_trades, r.get("max_backtest_return_pct", 300))
+        best = pick_best_strategy(df, min_trades, r.get("max_backtest_return_pct", 300),
+                                  exclude=_stopped_strategies(r))   # never pick a disabled ('stop') strategy
         if not best:
             log(f"{symbol}: no reliable+profitable strategy right now -> staying flat")
         else:
@@ -1394,7 +1403,8 @@ def run_auto(capital, max_coins=None):
                                       spike_high=r.get("volume_spike_high", 2.0),
                                       spike_boost=r.get("volume_spike_boost", 1.5),
                                       spike_exclude=r.get("volume_spike_exclude"),
-                                      min_adx=r.get("min_adx", 0))
+                                      min_adx=r.get("min_adx", 0),
+                                      exclude_strategies=_stopped_strategies(r))   # 'stop' strategies: not scanned
                 save_recommendations(picks)          # publish live suggestions for the dashboard
                 _tradable = t.tradable_symbols()      # coins the CURRENT exchange lists (testnet now, live later)
                 for pick in picks:

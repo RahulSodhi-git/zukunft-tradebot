@@ -13,14 +13,16 @@ def higher_tf_trend(df):
     return 1 if ema(df["close"], 20).iloc[-1] > ema(df["close"], 50).iloc[-1] else -1
 
 
-def pick_best_strategy(df, min_trades=20, max_return=100000):
+def pick_best_strategy(df, min_trades=20, max_return=100000, exclude=None):
     """Best reliable + profitable strategy, PLUS how many strategies confirm its signal.
-    Skips 'miracle' overfit backtests (return above max_return).
+    Skips 'miracle' overfit backtests (return above max_return). `exclude` = strategy names to skip
+    entirely (e.g. disabled/'stop' strategies) so they're never evaluated or picked.
     Returns a dict {name, fn, ret, trades, win, signal, confirmations} or None."""
+    exclude = exclude or set()
     best = None
     sigs = {}
     for name, (fn, level) in STRATEGIES.items():
-        if name == "Buy & Hold":
+        if name == "Buy & Hold" or name in exclude:
             continue
         pos = np.asarray(fn(df), float)
         sigs[name] = int(pos[-1])                     # each strategy's latest vote
