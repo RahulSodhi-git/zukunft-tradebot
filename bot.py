@@ -511,21 +511,25 @@ def _record_close(pos, symbol, exit_price, reason, t=None):
         # --- ACTUAL $ P&L, straight from Binance (sum of REALIZED_PNL for this trade's window) ---
         oe = pos.get("open_epoch")
         start_ms = int((oe if oe else time.time() - 3 * 86400) * 1000)
-        pnl_usd, last = None, None
+        pnl_total, last = None, None
         if t is not None:
             for _ in range(3):                              # retry a few times: the income event can
                 last = t.realized_pnl(symbol, start_ms)     # lag the fill by a second or two
                 if last:                                    # non-zero -> got the real figure
-                    pnl_usd = last
+                    pnl_total = last
                     break
                 time.sleep(1.0)
-            if pnl_usd is None:
-                pnl_usd = last                              # genuine ~$0 close, or exchange unreachable
+            if pnl_total is None:
+                pnl_total = last                            # genuine ~$0 close, or exchange unreachable
         price_move = (exit_price / entry - 1) * 100 * side
-        # SANITY GUARD: on ISOLATED margin a trade can lose at most its margin. A realized figure far
-        # outside [-margin, +5x margin] is an EXCHANGE GLITCH (e.g. a bad-price stop fill on testnet) —
-        # fall back to the price-based P&L (the real move), so ONE bad print can never poison the stats
-        # or the ledger. Logged loudly and the row is tagged so it's auditable.
+        # realized_pnl sums the WHOLE trade window. A gainer that booked a 50% partial already recorded
+        # that $ in its own 'partial' row, so subtract it -> THIS row is only the remaining runner leg.
+        # The partial row + this row are then ADDITIVE (no double-count). No partial -> booked 0 -> unchanged.
+        booked = float(pos.get("realized_booked", 0.0) or 0.0)
+        pnl_usd = (round(pnl_total - booked, 2) if pnl_total is not None else None)   # this leg's $ P&L
+        # SANITY GUARD: on ISOLATED margin a leg can lose at most its margin. A figure far outside
+        # [-margin, +5x margin] is an EXCHANGE GLITCH (e.g. a bad-price stop fill on testnet) — fall back
+        # to the price-based P&L, so ONE bad print can never poison the stats. Logged + row tagged.
         if pnl_usd is not None and margin > 0 and (pnl_usd < -margin * 1.05 or pnl_usd > margin * 5):
             price_pnl = round(price_move / 100 * lev * margin, 2)                # $ implied by the price
             price_pnl = max(-round(margin, 2), min(price_pnl, round(margin * 5, 2)))
@@ -534,8 +538,9 @@ def _record_close(pos, symbol, exit_price, reason, t=None):
             pnl_usd = price_pnl
             reason = f"{reason} [glitch-corrected]"
         pnl_pct = round(pnl_usd / margin * 100, 2) if (pnl_usd is not None and margin > 0) else ""
-        # win/loss for the ban: prefer the real $; fall back to price-vs-entry if the fetch failed
-        loss = (pnl_usd < 0) if pnl_usd is not None else ((exit_price / entry - 1) * side * lev < 0)
+        # win/loss for the ban = the WHOLE TRADE (total realized incl. any partial), not just this leg —
+        # a trade that booked +25% then ran its remainder to break-even is a WINNER, not a loss.
+        loss = (pnl_total < 0) if pnl_total is not None else ((exit_price / entry - 1) * side * lev < 0)
         if loss:
             _record_loss(symbol)
         LAST_CLOSE[symbol] = (time.time(), pos.get("timeframe", "4h"), not loss)  # re-entry cooldown + won flag
@@ -547,8 +552,9 @@ def _record_close(pos, symbol, exit_price, reason, t=None):
         if not pos.get("special") and not pos.get("news"):    # a NORMAL trade closed -> start the rest
             LAST_NORMAL_CLOSE[0] = time.time()
         pnl_txt = f"{pnl_usd:+.2f} USDT ({pnl_pct:+.1f}% on margin)" if pnl_usd is not None else "see exchange"
+        leg_txt = f" [remaining leg — {booked:+.2f} already booked in a partial]" if booked else ""
         note(f"Closed {_coin(symbol)} ({'long' if side > 0 else 'short'}) at {exit_price:.6g}. "
-             f"Reason: {reason}. Real P&L: {pnl_txt}. Margin used: {margin:.0f} USDT.")
+             f"Reason: {reason}. Real P&L: {pnl_txt}{leg_txt}. Margin used: {margin:.0f} USDT.")
         from history import record
         record({
             "open_time": pos.get("open_time", ""),
@@ -926,6 +932,7 @@ def _record_partial(pos, symbol, exit_price, fraction, reason):
         entry, side, lev = pos["entry"], pos["side"], pos.get("leverage", 1)
         move = (exit_price / entry - 1) * 100 * side
         pnl = round(move * lev, 2)
+        booked = round(fraction * pos.get("size", 100) * pnl / 100, 2)   # $ realized by this partial
         note(f"Banked {fraction*100:.0f}% of the {_coin(symbol)} special trade at {exit_price:.6g} "
              f"- {pnl:+.2f}% on the part closed "
              f"({'target hit' if reason == 'target' else '24h deadline'}). "
@@ -941,11 +948,13 @@ def _record_partial(pos, symbol, exit_price, fraction, reason):
             "expected_return_%": pos.get("target_pct", ""),
             "entry": round(entry, 6), "exit": round(exit_price, 6),
             "price_move_%": round(move, 2), "pnl_%": pnl,
-            "pnl_usdt": round(fraction * pos.get("size", 100) * pnl / 100, 2),  # only the % booked
+            "pnl_usdt": booked,                                # only the % booked (this leg)
             "exit_reason": f"partial-{reason}",
         })
+        return booked                                          # caller records it so the final row can subtract it
     except Exception as e:
         log(f"partial record failed ({symbol}): {e}")
+        return 0.0
 
 
 def _special_candidates(r, seen, state):
@@ -1191,8 +1200,10 @@ def _special_manage_stop(t, symbol, pos, price, r, state):
         frac = float(pos.get("partial_frac", 0.5))
         try:
             res = t.partial_close(symbol, frac)
-            _record_partial(pos, symbol, price, frac, "gainer-first-rung")   # log BEFORE size shrinks
+            booked = _record_partial(pos, symbol, price, frac, "gainer-first-rung")   # log BEFORE size shrinks
             pos["partial_done"] = True
+            pos["realized_booked"] = round(float(pos.get("realized_booked", 0.0) or 0.0)
+                                           + float(booked or 0.0), 2)   # so the final row subtracts it (no double-count)
             pos["size"] = pos.get("size", 0) * (1 - frac)     # only the remainder is still at risk
             save_state(state)
             log(f"GAINER {symbol}: +{margin:.0f}% margin -> banked {frac*100:.0f}% of the position ({res})")

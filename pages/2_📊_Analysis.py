@@ -23,11 +23,16 @@ if HIST.exists():
     try:
         _h = pd.read_csv(HIST)
         _h["ct"] = pd.to_datetime(_h["close_time"], errors="coerce")
-        _hp = pd.to_numeric(_h["pnl_usdt"], errors="coerce") if "pnl_usdt" in _h.columns else pd.Series(dtype=float)
+        _h["pnl"] = pd.to_numeric(_h.get("pnl_usdt"), errors="coerce")
+        # Count TRADES, not legs: a gainer's 50% partial and its final close share (coin, open_time).
+        # Rows are additive (the final row excludes the partial), so summing pnl per group = the trade's
+        # real P&L — one row per trade, win = total > 0. Avoids double-counting partials in win rate/count.
+        _g = (_h.groupby(["coin", "open_time"], dropna=False)
+                .agg(pnl=("pnl", "sum"), ct=("ct", "max")).reset_index())
         _cut = max(ANALYSIS_START, pd.Timestamp.now() - pd.Timedelta(days=30))
-        _m = _h["ct"] >= _cut
+        _m = _g["ct"] >= _cut
         _closed30 = int(_m.sum())
-        _winrate = (100 * (_hp[_m] > 0).mean()) if _closed30 else None
+        _winrate = (100 * (_g.loc[_m, "pnl"] > 0).mean()) if _closed30 else None
     except Exception:
         pass
 _c = st.columns(2)
