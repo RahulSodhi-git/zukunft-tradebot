@@ -51,6 +51,24 @@ def request_close(sym):
     except Exception:
         return False
 
+@st.cache_data(ttl=60, show_spinner=False)
+def btc_24h_pct():
+    """The SAME rolling-24h BTC % the bot gates trades on — BTCUSDT 1h close now vs 24h ago
+    (mirrors bot._btc_24h_change). Cached 60s so the 10s auto-refresh doesn't refetch each time.
+    Returns a float, or None if BTC data is momentarily unavailable."""
+    try:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from data import get_ohlcv
+        df = get_ohlcv("BTCUSDT", "1h", 30, closed_only=True)   # completed 1h candles
+        if len(df) < 25:
+            return None
+        c_now = float(df["close"].iloc[-1]); c_ago = float(df["close"].iloc[-25])   # 24 bars back
+        return (c_now / c_ago - 1) * 100 if c_ago > 0 else None
+    except Exception:
+        return None
+
+
 st.set_page_config(page_title="Vivek Trading Bot", page_icon="🤖", layout="wide")
 try:                                            # live auto-refresh ~every 3s (non-blocking clean rerun)
     from streamlit_autorefresh import st_autorefresh
@@ -322,6 +340,36 @@ def dashboard():
         f'<span style="font-size:16px;font-weight:500">{status}</span>'
         f'<span class="badge" style="background:#eef1f6;color:#667085">{mode}</span></div>',
         unsafe_allow_html=True)
+
+    # ---- live BTC 24h the bot gates on (SAME value the trading loop reads) ----
+    _btc = btc_24h_pct()
+    if _btc is None:
+        st.markdown('<div class="sub" style="margin:0 0 1rem">BTC 24h (bot gate): unavailable right now — '
+                    'retrying automatically</div>', unsafe_allow_html=True)
+    else:
+        _c = "#178a3a" if _btc >= 0 else "#c0392b"
+        _arrow = "▲" if _btc >= 0 else "▼"
+
+        def _gate(on, thr):                       # ✓/✗ against the CURRENT BTC 24h, from live config
+            if not on:
+                return '<span style="color:#98a2b3">off</span>'
+            ok = _btc >= thr
+            return (f'<span style="color:{"#178a3a" if ok else "#c0392b"};font-weight:500">'
+                    f'{"✓" if ok else "✗"} ≥{thr:g}%</span>')
+
+        _g = _gate(rules.get("gainer_btc24_filter", False), float(rules.get("gainer_btc24_min_pct", 0)))
+        _sp = _gate(rules.get("special_btc24_filter", False), float(rules.get("special_btc24_min_pct", 1)))
+        _nm = _gate(True, float(rules.get("normal_strategy_btc24_min_pct", 0)))   # SAR / EMA Fast / TRIX
+        st.markdown(
+            f'<div style="display:flex;align-items:center;gap:.85rem;flex-wrap:wrap;background:#f5f7fa;'
+            f'border:1px solid #e6e9ef;border-left:4px solid {_c};border-radius:12px;'
+            f'padding:.55rem .9rem;margin:0 0 1rem">'
+            f'<span style="color:#667085;font-size:12px">BTC 24h &middot; bot gate</span>'
+            f'<span style="font-size:23px;font-weight:600;color:{_c};line-height:1">{_arrow} {_btc:+.2f}%</span>'
+            f'<span class="sub" style="margin:0">Gainer {_g} &nbsp;&middot;&nbsp; Special {_sp} '
+            f'&nbsp;&middot;&nbsp; SAR/EMA/TRIX {_nm}</span></div>',
+            unsafe_allow_html=True)
+
     s = st.columns(4)
     for col, lbl, val in zip(s, ["Balance", "Open trades", "Win rate (30d)", "Closed (30d)"],
                              [bal, f"{len(positions)} / {max_coins}", win, str(len(realized))]):
