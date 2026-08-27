@@ -52,17 +52,18 @@ def request_close(sym):
         return False
 
 @st.cache_data(ttl=30, show_spinner=False)
-def btc_24h_pct():
-    """The SAME rolling-24h BTC % the bot gates on (mirrors bot._btc_24h_change): Binance's FUTURES
-    24h ticker (priceChangePercent) — the exact continuous number shown on the exchange. Cached 30s."""
+def btc_ticker():
+    """(pct, price) from Binance's FUTURES 24h ticker in ONE call: pct is the SAME rolling-24h % the
+    bot gates on (priceChangePercent); price is the live BTCUSDT-perp last price. Cached 30s.
+    Returns (None, None) if the exchange is briefly unavailable."""
     try:
         if str(ROOT) not in sys.path:
             sys.path.insert(0, str(ROOT))
         from data import _get, FUT_HOSTS
         tk = _get(FUT_HOSTS, "/fapi/v1/ticker/24hr", {"symbol": "BTCUSDT"})
-        return float(tk.get("priceChangePercent"))
+        return float(tk.get("priceChangePercent")), float(tk.get("lastPrice"))
     except Exception:
-        return None
+        return None, None
 
 
 st.set_page_config(page_title="Vivek Trading Bot", page_icon="🤖", layout="wide")
@@ -337,8 +338,8 @@ def dashboard():
         f'<span class="badge" style="background:#eef1f6;color:#667085">{mode}</span></div>',
         unsafe_allow_html=True)
 
-    # ---- live BTC 24h the bot gates on (SAME value the trading loop reads) ----
-    _btc = btc_24h_pct()
+    # ---- live BTC 24h the bot gates on (SAME value the trading loop reads) + live perp price ----
+    _btc, _px = btc_ticker()
     if _btc is None:
         st.markdown('<div class="sub" style="margin:0 0 1rem">BTC 24h (bot gate): unavailable right now — '
                     'retrying automatically</div>', unsafe_allow_html=True)
@@ -356,12 +357,15 @@ def dashboard():
         _g = _gate(rules.get("gainer_btc24_filter", False), float(rules.get("gainer_btc24_min_pct", 0)))
         _sp = _gate(rules.get("special_btc24_filter", False), float(rules.get("special_btc24_min_pct", 1)))
         _nm = _gate(True, float(rules.get("normal_strategy_btc24_min_pct", 0)))   # SAR / EMA Fast / TRIX
+        _price_html = (f'<span style="font-size:15px;font-weight:600;color:#101828">${_px:,.1f}</span>'
+                       f'<span class="sub" style="margin:0">BTCUSDT-perp</span>') if _px else ''
         st.markdown(
             f'<div style="display:flex;align-items:center;gap:.85rem;flex-wrap:wrap;background:#f5f7fa;'
             f'border:1px solid #e6e9ef;border-left:4px solid {_c};border-radius:12px;'
             f'padding:.55rem .9rem;margin:0 0 1rem">'
             f'<span style="color:#667085;font-size:12px">BTC 24h &middot; bot gate</span>'
             f'<span style="font-size:23px;font-weight:600;color:{_c};line-height:1">{_arrow} {_btc:+.2f}%</span>'
+            f'{_price_html}'
             f'<span class="sub" style="margin:0">Gainer {_g} &nbsp;&middot;&nbsp; Special {_sp} '
             f'&nbsp;&middot;&nbsp; SAR/EMA/TRIX {_nm}</span></div>',
             unsafe_allow_html=True)
