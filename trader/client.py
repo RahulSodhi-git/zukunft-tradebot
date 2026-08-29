@@ -10,14 +10,19 @@ from . import settings
 
 
 class BinanceTrader:
-    def __init__(self):
-        if not settings.SPOT_KEY and not settings.FUT_KEY:
-            raise RuntimeError("No API keys found. Fill in your .env file (copy from .env.example).")
-        self.testnet = settings.USE_TESTNET
+    def __init__(self, testnet=None):
+        # testnet=None -> follow the ACTIVE account (dashboard toggle / .env default). Pass True/False to
+        # force a specific account (the bot does this on a live switch). Keys are picked to match.
+        self.testnet = settings.active_testnet() if testnet is None else bool(testnet)
         self.dry_run = settings.DRY_RUN
-        # Separate clients so spot & futures testnet keys can differ.
-        self.spot = Client(settings.SPOT_KEY, settings.SPOT_SECRET, testnet=self.testnet)
-        self.fut = Client(settings.FUT_KEY, settings.FUT_SECRET, testnet=self.testnet)
+        sk, ss, fk, fs = settings.keys_for(self.testnet)
+        if not sk and not fk:
+            raise RuntimeError("No API keys found for the "
+                               + ("DEMO/testnet" if self.testnet else "LIVE")
+                               + " account. Fill in the matching keys in your .env file.")
+        # Separate clients so spot & futures keys can differ (split testnets).
+        self.spot = Client(sk, ss, testnet=self.testnet)
+        self.fut = Client(fk, fs, testnet=self.testnet)
         self._sync_time()          # align to Binance clock -> avoids APIError(-1021) on drift
 
     def _sync_time(self):

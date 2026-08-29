@@ -315,6 +315,32 @@ def dashboard():
             except Exception as e:
                 st.sidebar.error(f"Save failed: {e}")
 
+    # ---- Demo <-> Live account toggle (keys stay in .env; the bot switches once the book is FLAT) ----
+    if can_trade:
+        _live_now = (not testnet)                       # the account the bot is ACTUALLY trading
+        _desired_live = bool(_capcfg.get("live_mode", _live_now))
+        st.sidebar.markdown("### 🧭 Trading account")
+        st.sidebar.caption(f"Bot is trading: **{'🟢 LIVE (real money)' if _live_now else '🧪 Demo (testnet)'}**")
+        if _desired_live != _live_now:
+            st.sidebar.warning(f"Switch to **{'LIVE' if _desired_live else 'Demo'}** is PENDING — it applies "
+                               "once all open trades are closed.")
+        with st.sidebar.form("acct_form", clear_on_submit=False):
+            _sel = st.selectbox("Switch account to", ["Demo (testnet)", "Live (REAL money)"],
+                                index=1 if _desired_live else 0)
+            _ap = st.form_submit_button("Apply account", use_container_width=True)
+        if _ap:
+            _wl = _sel.startswith("Live")
+            _capcfg["live_mode"] = _wl
+            try:
+                json.dump(_capcfg, open(SETTINGS, "w"))
+                if _wl == _live_now:
+                    st.sidebar.info(f"Already trading {'Live' if _wl else 'Demo'}.")
+                else:
+                    st.sidebar.warning(f"Set to **{'LIVE — REAL money!' if _wl else 'Demo'}**. The bot switches "
+                                       "the moment the book is flat. Close open trades to switch now.")
+            except Exception as e:
+                st.sidebar.error(f"Save failed: {e}")
+
     meta = {}                                   # coin -> strategy (labels only, from the bot's action log)
     if HIST.exists():
         try:

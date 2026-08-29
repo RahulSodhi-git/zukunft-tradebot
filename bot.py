@@ -42,7 +42,44 @@ GAINER_LAST_BAR = [0]      # the 15m bar we last evaluated (entries fire once pe
 GAINER_PREV_FILE = "gainer_prev_top.json"  # persisted so a restart doesn't re-fire stale crossings
 MIN_CAPITAL = 100.0        # dashboard 'Trading Capital' floor ($; below this, per-coin min-notional bites)
 CAPITAL_FILE = "capital_state.json"        # persists the allocated slice (base + reserved untouched $)
-UI_SETTINGS_FILE = "ui_settings.json"      # dashboard settings (max_coins, trading_capital)
+UI_SETTINGS_FILE = "ui_settings.json"      # dashboard settings (max_coins, trading_capital, live_mode)
+ACCOUNT_STATUS_FILE = "account_status.json"   # the account the bot is ACTUALLY on (demo/live) -> dashboard reads it
+
+
+def _write_account_status(testnet):
+    """Publish the account the bot is really trading, so the dashboard + default trader match it."""
+    try:
+        json.dump({"testnet": bool(testnet)}, open(ACCOUNT_STATUS_FILE, "w"))
+    except Exception as e:
+        log(f"account status write failed: {e}")
+
+
+def _desired_testnet(current):
+    """The account the dashboard Demo/Live toggle WANTS (ui_settings.json 'live_mode'). Falls back to
+    `current` so NOTHING switches until the toggle is set. live_mode true -> live (testnet=False)."""
+    try:
+        v = json.load(open(UI_SETTINGS_FILE)).get("live_mode")
+        if v is not None:
+            return not bool(v)
+    except Exception:
+        pass
+    return current
+
+
+def _clear_for_switch():
+    """Switching accounts starts FRESH: the old account's positions/guards don't apply to the new one.
+    Wipes tracked state + all guard state, in-memory and on disk."""
+    global GAINER_PREV_TOP
+    save_state({})
+    LAST_CLOSE.clear(); LOSS_TIMES.clear(); SPECIAL_TP_LOCK.clear()
+    RECENT_OPENS.clear(); LAST_NORMAL_CLOSE[0] = 0.0
+    GAINER_PREV_TOP = None; GAINER_LAST_BAR[0] = 0
+    for f in (REENTRY_FILE, SPECIAL_TP_FILE, GAINER_PREV_FILE):
+        try:
+            if os.path.exists(f):
+                os.remove(f)
+        except Exception:
+            pass
 
 
 def _coin_banned(symbol, r):
@@ -1319,6 +1356,10 @@ def run_auto(capital, max_coins=None):
     plus a separate extra slot for news-driven trades."""
     from autobot import scan_and_rank, UNIVERSE
     t = BinanceTrader()
+    active_tn = t.testnet                              # the account we're really trading (demo/live toggle)
+    _write_account_status(active_tn)
+    switch_warned = False
+    log(f"trading account: {'DEMO (testnet, fake money)' if active_tn else 'LIVE (REAL money)'}")
     _load_special_tp_lock()                            # restore the 24h +100%-TP lockouts across restart
     _load_reentry()                                    # restore cooldown / 6h loss-lockout / 2-loss ban
     _load_gainer_prev()                                # restore the last top-N list (no stale crossings)
@@ -1368,6 +1409,32 @@ def run_auto(capital, max_coins=None):
     while True:
         try:
             r = rules()
+            # ---- DEMO <-> LIVE account toggle (dashboard). Switch ONLY when the book is flat, so we never
+            #      strand positions across accounts. Nothing happens until the toggle is actually flipped. ----
+            want_tn = _desired_testnet(active_tn)
+            if want_tn != active_tn:
+                if state:
+                    if not switch_warned:
+                        log(f"ACCOUNT SWITCH to {'DEMO' if want_tn else 'LIVE'} requested — waiting for "
+                            f"{len(state)} open position(s) to close first (won't switch while trades are open)")
+                        switch_warned = True
+                else:
+                    try:
+                        new_t = BinanceTrader(testnet=want_tn)     # rebuild for the new account (keys/endpoint)
+                        new_t.fut.futures_account()                # VERIFY the keys authenticate BEFORE committing
+                        t = new_t                                  # only now swap — a bad key never strands the bot
+                        active_tn = want_tn; switch_warned = False
+                        _clear_for_switch(); state = load_state()      # fresh start on the new account
+                        _write_account_status(active_tn)
+                        log(f"*** SWITCHED TRADING ACCOUNT -> "
+                            f"{'DEMO (testnet, fake money)' if active_tn else 'LIVE (REAL money)'} ***")
+                        note(f"Switched trading account to "
+                             f"{'DEMO (testnet)' if active_tn else 'LIVE - REAL money'}. Starting fresh.")
+                    except Exception as e:
+                        log(f"account switch to {'DEMO' if want_tn else 'LIVE'} FAILED: {e} "
+                            f"-> staying on {'DEMO' if active_tn else 'LIVE'} "
+                            f"(check the {'demo' if want_tn else 'live'} API keys in .env)")
+                        switch_warned = True
             coins = r.get("allowed_symbols") or None       # empty list -> dynamic all-coins scan
             # CAPITAL BASE = the dashboard 'Trading Capital' slice (compounding) if set, else the full
             # LIVE wallet balance. Each trade WANTS 10% of it, capped at the FREE margin available, so the

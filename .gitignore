@@ -32,4 +32,5 @@ special_tp_lock.json
 gainer_prev_top.json
 reentry_state.json
 close_requests.json
+account_status.json
 *_backup_*
