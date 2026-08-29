@@ -319,8 +319,25 @@ def dashboard():
     if can_trade:
         _live_now = (not testnet)                       # the account the bot is ACTUALLY trading
         _desired_live = bool(_capcfg.get("live_mode", _live_now))
+        # are LIVE keys actually in .env? (checked here so a failed switch is obvious, not just in logs)
+        try:
+            from trader import settings as _S
+            _live_keys_ok = bool(_S._LIVE_KEY and _S._LIVE_SECRET)
+        except Exception:
+            _live_keys_ok = True
+        _sw_err = None                                  # the bot's last switch error (e.g. invalid keys)
+        try:
+            _sw_err = json.load(open(ROOT / "account_status.json")).get("switch_error")
+        except Exception:
+            pass
         st.sidebar.markdown("### 🧭 Trading account")
         st.sidebar.caption(f"Bot is trading: **{'🟢 LIVE (real money)' if _live_now else '🧪 Demo (testnet)'}**")
+        st.sidebar.caption(f"Live keys in .env: {'✅ detected' if _live_keys_ok else '⚠️ NOT detected'}")
+        if _desired_live and not _live_keys_ok:
+            st.sidebar.error("⚠️ Live keys not detected in `.env` — a switch to Live will fail. Add "
+                             "`BINANCE_API_KEY` / `BINANCE_API_SECRET` on the server first.")
+        if _sw_err:
+            st.sidebar.error(f"Last account switch failed: {_sw_err}")
         if _desired_live != _live_now:
             st.sidebar.warning(f"Switch to **{'LIVE' if _desired_live else 'Demo'}** is PENDING — it applies "
                                "once all open trades are closed.")

@@ -46,10 +46,14 @@ UI_SETTINGS_FILE = "ui_settings.json"      # dashboard settings (max_coins, trad
 ACCOUNT_STATUS_FILE = "account_status.json"   # the account the bot is ACTUALLY on (demo/live) -> dashboard reads it
 
 
-def _write_account_status(testnet):
-    """Publish the account the bot is really trading, so the dashboard + default trader match it."""
+def _write_account_status(testnet, error=None):
+    """Publish the account the bot is really trading (so the dashboard + default trader match it), plus
+    the last switch error if any (so a failed Demo->Live switch shows on the dashboard, not just logs)."""
     try:
-        json.dump({"testnet": bool(testnet)}, open(ACCOUNT_STATUS_FILE, "w"))
+        d = {"testnet": bool(testnet)}
+        if error:
+            d["switch_error"] = str(error)[:200]
+        json.dump(d, open(ACCOUNT_STATUS_FILE, "w"))
     except Exception as e:
         log(f"account status write failed: {e}")
 
@@ -1431,10 +1435,16 @@ def run_auto(capital, max_coins=None):
                         note(f"Switched trading account to "
                              f"{'DEMO (testnet)' if active_tn else 'LIVE - REAL money'}. Starting fresh.")
                     except Exception as e:
-                        log(f"account switch to {'DEMO' if want_tn else 'LIVE'} FAILED: {e} "
-                            f"-> staying on {'DEMO' if active_tn else 'LIVE'} "
-                            f"(check the {'demo' if want_tn else 'live'} API keys in .env)")
-                        switch_warned = True
+                        _write_account_status(active_tn,                      # surface it on the dashboard
+                            error=f"can't reach the {'demo' if want_tn else 'LIVE'} account: {e}")
+                        if not switch_warned:
+                            log(f"account switch to {'DEMO' if want_tn else 'LIVE'} FAILED: {e} "
+                                f"-> staying on {'DEMO' if active_tn else 'LIVE'} "
+                                f"(check the {'demo' if want_tn else 'live'} API keys in .env)")
+                            switch_warned = True
+            elif switch_warned:                            # desired == active again -> clear any stale error
+                switch_warned = False
+                _write_account_status(active_tn)
             coins = r.get("allowed_symbols") or None       # empty list -> dynamic all-coins scan
             # CAPITAL BASE = the dashboard 'Trading Capital' slice (compounding) if set, else the full
             # LIVE wallet balance. Each trade WANTS 10% of it, capped at the FREE margin available, so the
