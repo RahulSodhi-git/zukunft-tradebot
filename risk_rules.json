@@ -56,7 +56,7 @@
     "MACD (12/26/9)": "on",
     "Momentum (ROC-14)": "on",
     "Parabolic SAR": "btc24",
-    "EMA Fast (9/21)": "btc24",
+    "EMA Fast (9/21)": "stop",
     "TRIX (15,9)": "btc24",
     "Williams %R (14)": "stop"
   },
