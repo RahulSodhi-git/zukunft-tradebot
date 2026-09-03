@@ -1344,7 +1344,8 @@ def _manage_special(t, symbol, r, state):
     rung = pos.get("rung", 0)
     peak = pos.get("peak_margin", move * lev)
     ladder = r.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50]])
-    stop_lbl = "-20% (hard)" if rung == 0 else ("BE" if ladder[rung - 1][1] == 0 else f"+{ladder[rung-1][1]:.0f}%")
+    _hardpct = r.get("gainer_stop_margin_pct", 20) if pos.get("gainer") else r.get("special_stop_margin_pct", 20)
+    stop_lbl = f"-{_hardpct:.0f}% (hard)" if rung == 0 else ("BE" if ladder[rung - 1][1] == 0 else f"+{ladder[rung-1][1]:.0f}%")
     log(f"HOLD SPECIAL {symbol} {tag} @ {price:.6g} | {move*lev:+.0f}% margin (peak +{peak:.0f}%) "
         f"| stop {stop_lbl} | age {age_h:.1f}h")
 
