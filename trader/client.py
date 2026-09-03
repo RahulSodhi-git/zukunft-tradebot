@@ -297,6 +297,76 @@ class BinanceTrader:
         time.sleep(1)
         return self.is_flat(sym)
 
+    def _plain_market_close(self, symbol, side, qty):
+        """PLAIN (NON-reduceOnly) market order(s) of exactly `qty`, chunked <=maxQty. RECOVERY ONLY:
+        used to flatten a position when reduceOnly closes are being REJECTED (Binance TESTNET can
+        reject a valid reduceOnly close outright — that is what left the desynced CAKE short stuck).
+        `qty` must be read from the live position right before calling, so an exact-size opposite
+        market flattens it without over/under-shooting."""
+        sym = symbol.upper()
+        step_s, min_s, max_s = self._mkt_lot(sym)
+        step, mn, mx = float(step_s), float(min_s), float(max_s)
+        dec = max(0, -Decimal(step_s).normalize().as_tuple().exponent)
+
+        def _floor(q):
+            return round(math.floor(q / step + 1e-9) * step, dec) if step > 0 else round(q, dec)
+
+        per, remaining, submitted, guard = _floor(mx), _floor(qty), 0.0, 0
+        while remaining >= mn and guard < 80:
+            guard += 1
+            q = _floor(min(remaining, per))
+            if q < mn:
+                break
+            self.fut.futures_create_order(symbol=sym, side=side, type="MARKET", quantity=q)
+            remaining = round(remaining - q, dec); submitted += q
+        return submitted
+
+    def reconcile_flatten(self, symbol):
+        """Flatten whatever position is REALLY on the exchange for `symbol`; return (is_flat, note).
+        Three escalating tiers: reduceOnly MARKET -> reduceOnly aggressive LIMIT -> PLAIN MARKET of the
+        exact opposite size. The plain-market tier exists because testnet does not reliably honour
+        reduceOnly (it can reject a valid reduceOnly close, which is exactly why the desynced position
+        got stuck with zero orders ever reaching the book). Every exception is captured into the
+        returned note — never silently swallowed like force_close — so the guard can log WHY."""
+        sym = symbol.upper()
+        notes = []
+        amt, _ = self._position_amt_entry(sym)
+        if amt == 0:
+            return True, "already flat"
+        if self.dry_run:
+            return True, "dry_run"
+        side = "SELL" if amt > 0 else "BUY"
+        try:                                               # tier 1: reduceOnly MARKET
+            self._reduce_only(sym, side, abs(amt))
+        except Exception as e:
+            notes.append(f"reduceOnly-market: {e}")
+        time.sleep(1)
+        if self.is_flat(sym):
+            return True, "; ".join(notes) or "reduceOnly market"
+        try:                                               # tier 2: reduceOnly aggressive LIMIT
+            a2, _ = self._position_amt_entry(sym)
+            if a2 != 0:
+                s2 = "SELL" if a2 > 0 else "BUY"
+                mark = float(self.fut.futures_mark_price(symbol=sym)["markPrice"])
+                up, dn = self._percent_price_bounds(sym)
+                px = round(mark * (up if s2 == "BUY" else dn), self._price_precision(sym))
+                self._reduce_only(sym, s2, abs(a2), price=px)
+        except Exception as e:
+            notes.append(f"reduceOnly-limit: {e}")
+        time.sleep(1)
+        if self.is_flat(sym):
+            return True, "; ".join(notes) or "reduceOnly limit"
+        try:                                               # tier 3: PLAIN MARKET, exact size (testnet-safe)
+            a3, _ = self._position_amt_entry(sym)
+            if a3 != 0:
+                s3 = "SELL" if a3 > 0 else "BUY"
+                self._plain_market_close(sym, s3, abs(a3))
+        except Exception as e:
+            notes.append(f"plain-market: {e}")
+        time.sleep(1)
+        ok = self.is_flat(sym)
+        return ok, ("; ".join(notes) or ("plain market" if ok else "still not flat"))
+
     # ---------- exchange-sourced history / P&L (the bot never computes these itself) ----------
     def income_history(self, days=30):
         """ALL futures income events straight from the EXCHANGE (realized pnl + commission +

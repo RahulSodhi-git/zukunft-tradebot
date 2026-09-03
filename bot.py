@@ -1355,6 +1355,89 @@ def _orphan_sweep(t, state):
             log(f"orphan sweep {sym} failed: {e}")
 
 
+def _reconcile_positions(t, state, r):
+    """SAFETY GUARD: the EXCHANGE is the source of truth. If a tracked position's SIDE no longer
+    matches the real position on the exchange, the bot must NOT keep 'managing' a phantom. This is
+    what bit CAKE: a stray reduceOnly close on testnet oversold an 813 LONG into a 1642 SHORT; the
+    bot never saw the flip, kept watching a (non-existent) long's stop, and the real short drifted to
+    -45% with no stop order. Here we detect the hard long<->short mismatch, FLATTEN the real position
+    (reconcile_flatten: reduceOnly market -> limit -> plain market, since testnet rejects reduceOnly),
+    record an honest close from exchange truth, and drop it from state. Only a SIDE flip triggers it —
+    a size difference (e.g. a gainer that booked its 50% partial) is expected and left alone.
+    Toggle with reconcile_positions_enabled. Runs in the slow loop, BEFORE step() manages anything."""
+    if not r.get("reconcile_positions_enabled", True):
+        return
+    for sym in list(state.keys()):
+        pos = state.get(sym)
+        if not pos:
+            continue
+        try:
+            amt, real_entry = t._position_amt_entry(sym)
+        except Exception:
+            continue                                       # unreachable this cycle -> retry next
+        if amt == 0:
+            continue                                       # flat-while-tracked handled by step()/manage
+        tracked = pos.get("side", 1)
+        if (amt > 0) == (tracked > 0):
+            continue                                       # sides agree -> fine (size diffs are ok)
+        # ---- HARD SIDE MISMATCH: the bot's memory is wrong. Trust the exchange. ----
+        real_side = 1 if amt > 0 else -1
+        log(f"RECONCILE {sym}: state says {'LONG' if tracked > 0 else 'SHORT'} but exchange holds "
+            f"{'LONG' if real_side > 0 else 'SHORT'} {abs(amt):g} @ {real_entry:.6g} -> flattening")
+        note(f"Fixed a desync on {_coin(sym)}: the bot's record ({'long' if tracked > 0 else 'short'}) "
+             f"didn't match the exchange ({'long' if real_side > 0 else 'short'}). Closing the REAL "
+             f"position on the exchange and clearing the stale record.")
+        try:
+            t.cancel_open_orders(sym)
+        except Exception as e:
+            log(f"reconcile {sym}: cancel orders failed: {e}")
+        try:
+            flat, detail = t.reconcile_flatten(sym)
+        except Exception as e:
+            flat, detail = False, f"flatten raised: {e}"
+        log(f"RECONCILE {sym}: flatten -> {'FLAT' if flat else 'STILL OPEN'} ({detail})")
+        if not flat:
+            note(f"{_coin(sym)}: could not flatten the desynced position yet ({detail}) - will retry next cycle.")
+            continue
+        # honest close row built from EXCHANGE truth (the tracked side/entry were wrong)
+        try:
+            mark = t.futures_price(sym)
+        except Exception:
+            mark = real_entry
+        realized = ""
+        try:
+            since = int(float(pos.get("open_epoch", 0)) * 1000)
+            trs = t.fut.futures_account_trades(symbol=sym)
+            realized = round(sum(float(x["realizedPnl"]) for x in trs if x["time"] >= since), 2)
+        except Exception:
+            pass
+        lev = pos.get("leverage", 1) or 1
+        margin = round(abs(amt) * real_entry / lev, 2)
+        try:
+            from history import record
+            record({
+                "open_time": pos.get("open_time", ""),
+                "close_time": time.strftime("%Y-%m-%d %H:%M"),
+                "coin": sym, "side": "LONG" if real_side > 0 else "SHORT",
+                "type": ("gainer" if pos.get("gainer") else "special" if pos.get("special")
+                         else "news" if pos.get("news") else "strategy"),
+                "strategy": pos.get("strategy") or "",
+                "timeframe": pos.get("timeframe", ""), "leverage": lev,
+                "confirmations": pos.get("confirmations", ""),
+                "entry": round(real_entry, 6), "exit": round(mark, 6),
+                "margin_usdt": margin, "price_move_%": "",
+                "pnl_%": (round(realized / margin * 100, 2) if (realized != "" and margin) else ""),
+                "pnl_usdt": realized,
+                "exit_reason": "state-desync reconcile (guard)",
+            })
+        except Exception as e:
+            log(f"reconcile {sym}: history record failed: {e}")
+        state.pop(sym, None)
+        save_state(state)
+        log(f"RECONCILE {sym}: cleared from state (realized {realized})")
+        note(f"{_coin(sym)}: desync cleaned up. Realized P&L on the reconciled position: {realized} USDT.")
+
+
 def run_auto(capital, max_coins=None):
     """Fully automatic multi-coin mode: auto-pick best coins + timeframe, trade up to N at once,
     plus a separate extra slot for news-driven trades."""
@@ -1452,6 +1535,12 @@ def run_auto(capital, max_coins=None):
             cap_now = _capital_now(t, capital)             # allocated slice (compounds) or full wallet
             min_usdt = r.get("min_trade_usdt", 5.0)
             nominal = _open_size(t, r, cap_now)            # size for the (rare) re-open inside manage
+            # 0) RECONCILE first: fix any position whose SIDE no longer matches the exchange (a desync
+            #    like the CAKE long->short flip) BEFORE step() tries to manage a phantom.
+            try:
+                _reconcile_positions(t, state, r)
+            except Exception as e:
+                log(f"reconcile pass failed: {e}")
             # 1) manage every open position (regular + special) — isolate each coin
             for sym in list(state.keys()):
                 try:

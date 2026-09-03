@@ -31,6 +31,9 @@
   "_order_chunking_note": "Binance caps a single market order at the symbol's MARKET_LOT_SIZE maxQty. Cheap/volatile coins (gainer/special targets like PORTAL/ZETA/KAS) hit this cap, so the bot used to open FAR less than the 10%-of-capital rule intended while still recording the full size. With order_chunking_enabled the intended qty is placed in multiple market orders (<=maxQty each) so the full size is deployed, and the trade 'size' is set to the REAL margin read back from the fill (dashboard + history now match Binance). Set false to revert to single-capped orders.",
   "order_chunking_enabled": true,
 
+  "_reconcile_note": "SAFETY GUARD. Every slow cycle, compare each tracked position's SIDE to the REAL position on the exchange; on a hard long<->short mismatch (a desync — e.g. CAKE: a stray reduceOnly close on testnet oversold an 813 long into a 1642 short, which the bot never saw), flatten the real position (reduceOnly market -> aggressive limit -> PLAIN market, since testnet can reject reduceOnly) and clear the stale record. Size-only differences (a gainer that booked its 50% partial) are expected and ignored. Set false to disable the guard.",
+  "reconcile_positions_enabled": true,
+
   "trade_pct_of_capital": 0.10,
   "min_trade_usdt": 5.0,
   "rest_after_close_min": 5.0,
