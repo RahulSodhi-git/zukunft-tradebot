@@ -1090,9 +1090,10 @@ def _open_special_trade(t, symbol, direction, usdt, r, state, reason, gainer=Fal
         lev = _special_leverage(symbol, r)                           # auto 5-10x by coin volatility
         guards.check_order(symbol, usdt, lev)
         price = t.futures_price(symbol)
-        # MARGIN-based: stop = -20% of margin, target = +100% of margin, at ANY leverage.
-        # In price terms that's (margin% / leverage): e.g. 20%/5x = 4% price, 100%/5x = 20% price.
-        stop_margin = r.get("special_stop_margin_pct", 20.0)
+        # MARGIN-based: stop = hard floor % of margin, target = +100% of margin, at ANY leverage.
+        # In price terms that's (margin% / leverage): e.g. 10%/5x = 2% price, 100%/5x = 20% price.
+        # PER-TYPE floor: gainer keeps 20% (its stop-sweep was noisy), special tightened (validated).
+        stop_margin = r.get("gainer_stop_margin_pct", 20.0) if gainer else r.get("special_stop_margin_pct", 20.0)
         tgt_margin = r.get("special_target_margin_pct", 100.0)
         sl_pct = stop_margin / lev                                  # price move for a -20% margin loss
         tgt_pct = tgt_margin / lev                                  # price move for a +100% margin gain (full close)
@@ -1273,11 +1274,27 @@ def _special_manage_stop(t, symbol, pos, price, r, state):
         lbl = "break-even" if stop_margin == 0 else f"+{stop_margin:.0f}% margin"
         log(f"SPECIAL {symbol}: peak +{peak:.0f}% margin -> ladder stop now {lbl} (enforced in-loop)")
         note(f"{_coin(symbol)} special reached +{peak:.0f}% profit on margin -> stop laddered up to {lbl}.")
+    # 3b) GAINER-ONLY early time-cut: a gainer still underwater AND unprotected (never reached the
+    #     first +25% rung -> rung 0, no partial banked) after N minutes is very likely a floor loss
+    #     (validated: losers reveal themselves fast; 45m/-5% -> 85% precision). Exit early instead of
+    #     riding to the -20% floor. Only before the first rung, so a trade that already banked its
+    #     partial is never touched. Reversible via gainer_underwater_cut_enabled.
+    if pos.get("gainer") and rung == 0 and not pos.get("partial_done") \
+            and r.get("gainer_underwater_cut_enabled", True):
+        cut_min = float(r.get("gainer_underwater_cut_min", 45))
+        cut_pct = float(r.get("gainer_underwater_cut_margin_pct", 5.0))
+        age_min = (time.time() - pos.get("open_epoch", time.time())) / 60.0
+        if age_min >= cut_min and margin <= -cut_pct:
+            reason = f"gainer underwater time-cut ({cut_min:.0f}m, {margin:+.0f}% margin)"
+            if _safe_close(t, symbol, pos, reason, price, state):
+                log(f"GAINER {symbol}: still {margin:+.0f}% margin after {age_min:.0f}m "
+                    f"(<= -{cut_pct:.0f}%, no rung) -> early time-cut close")
+                return True
     # 4) ENFORCE the stop IN-LOOP (reliable; independent of the exchange order, which can silently fail
-    #    to place on thin coins / -4130). CRITICAL: this now includes the -20% HARD FLOOR at rung 0 —
+    #    to place on thin coins / -4130). CRITICAL: this now includes the HARD FLOOR at rung 0 —
     #    the bot itself closes the trade, so a missing/failed exchange stop can NEVER let a special run
     #    to liquidation again (the TSTUSDT -99% bug). Runs every 1s in the fast watcher.
-    hard = r.get("special_stop_margin_pct", 20.0)
+    hard = r.get("gainer_stop_margin_pct", 20.0) if pos.get("gainer") else r.get("special_stop_margin_pct", 20.0)
     floor = stop_margin if rung > 0 else -hard
     if margin <= floor:
         lbl = f"+{floor:.0f}% margin (ladder)" if rung > 0 else f"-{hard:.0f}% margin (hard floor)"
