@@ -620,14 +620,36 @@ def _record_close(pos, symbol, exit_price, reason, t=None):
 
 
 def _trail_level(pos, price, r):
-    """Update the peak and work out where the trailing stop currently sits.
+    """Update the peak and work out where the stop currently sits.
     Shared by the fast 1s watcher AND the slow loop so they can never disagree.
+
+    TWO MODES (normal_exit_mode):
+      'trail'  — the original PRICE-%% trailing stop (activation + trail distance in price %).
+      'ladder' — special/gainer-style MARGIN-based ladder: as peak profit-on-margin climbs, the stop
+                 ratchets up (+25%->break-even, +50%->+25%, +75%->+50%); below the first rung the hard
+                 floor is the only stop, and a full take-profit is handled by _normal_tp_margin().
+    Why: the price-% trail is leverage-INDEPENDENT while the floor is margin-based, so risk/reward
+    swung ~5x across leverage; and at 2% it clipped the average winner at +2.3% price while losers ran
+    to -5.4%. Backtested (1302 pure-signal trades, no gates): the ladder is ~10x the expectancy of the
+    trail at every leverage tested. Set normal_exit_mode='trail' to revert.
     Returns (stop_price, armed, peak)."""
     side, entry = pos["side"], pos["entry"]
     peak = pos.get("peak", entry)
     peak = max(peak, price) if side > 0 else min(peak, price)   # best price reached so far
     pos["peak"] = peak
     peak_profit = (peak / entry - 1) * 100 * side
+    if r.get("normal_exit_mode", "trail") == "ladder":
+        lev = pos.get("leverage", 1) or 1
+        peak_margin = peak_profit * lev                         # peak profit ON MARGIN (%)
+        rung = None
+        for trig, sl_m in r.get("normal_stop_ladder", [[25, 0], [50, 25], [75, 50]]):
+            if peak_margin >= trig:
+                rung = sl_m
+        if rung is None:
+            return pos["sl"], False, peak                       # below the first rung -> hard floor only
+        stop = entry * (1 + (rung / lev) / 100 * side)          # margin-% rung -> price
+        stop = max(stop, pos["sl"]) if side > 0 else min(stop, pos["sl"])
+        return stop, True, peak
     stop = pos["sl"]                                            # below activation: hard SL only
     armed = peak_profit >= r.get("trail_activation_pct", 2.0)
     if armed:                                                   # trailing kicks in after +act% profit
@@ -639,6 +661,25 @@ def _trail_level(pos, price, r):
         # give back its gains but can NEVER trail into a loss.
         stop = max(stop, entry) if side > 0 else min(stop, entry)
     return stop, armed, peak
+
+
+def _normal_tp_margin(pos, price, r):
+    """Full take-profit for a NORMAL trade — returns the target margin% once hit, else None.
+    Normal previously had NO take-profit at all: the tight trail was the only way to book a win, so a
+    winner could never be large enough to pay for the losers (capped upside + open downside). Only
+    active in ladder mode; set normal_target_margin_pct=0 to disable just the TP."""
+    if r.get("normal_exit_mode", "trail") != "ladder":
+        return None
+    tgt = float(r.get("normal_target_margin_pct", 0) or 0)
+    if tgt <= 0:
+        return None
+    lev = pos.get("leverage", 1) or 1
+    margin = (price / pos["entry"] - 1) * 100 * pos["side"] * lev
+    return tgt if margin >= tgt else None
+
+
+def _normal_stop_label(r):
+    return "ladder-stop" if r.get("normal_exit_mode", "trail") == "ladder" else "trailing-stop"
 
 
 def _safe_close(t, symbol, pos, reason, price, state):
@@ -692,11 +733,15 @@ def watch_positions(t, r, state):
             continue
         try:
             old_peak = pos.get("peak", pos["entry"])
+            tp = _normal_tp_margin(pos, price, r)
+            if tp is not None:                   # ladder mode: full take-profit at +tgt% of margin
+                _safe_close(t, sym, pos, f"normal TP +{tp:.0f}% margin", price, state)
+                continue
             stop, armed, peak = _trail_level(pos, price, r)
             side = pos["side"]
             hard = pos.get("sl")                 # the -20%-of-margin disaster floor (set at entry)
             if armed and (price <= stop if side > 0 else price >= stop):
-                _safe_close(t, sym, pos, "trailing-stop", price, state)   # Fix #1: close then log
+                _safe_close(t, sym, pos, _normal_stop_label(r), price, state)   # Fix #1: close then log
             # HARD FLOOR enforced IN-LOOP every 1s — independent of `armed` and of the exchange stop
             # (which can silently fail to place / -4130). Mirrors the special floor so a normal can NEVER
             # drift past -20% margin between the slow (~120s) cycles.
@@ -743,13 +788,17 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
         else:
             flipped = False               # news trade: no strategy -> exit only on trailing stop
         old_peak = pos.get("peak", pos["entry"])
+        tp = _normal_tp_margin(pos, price, r)
+        if tp is not None:                      # ladder mode: full take-profit at +tgt% of margin
+            _safe_close(t, symbol, pos, f"normal TP +{tp:.0f}% margin", price, state)
+            return
         stop, armed, peak = _trail_level(pos, price, r)         # same maths as the fast watcher
         hit = price <= stop if side > 0 else price >= stop
 
         if peak != old_peak:
             save_state(state)
-        if hit:                                 # armed -> trailing exit; not armed -> the -20% hard floor
-            reason = "trailing-stop" if armed else "hard stop -20% margin"
+        if hit:                                 # armed -> ladder/trailing exit; not armed -> hard floor
+            reason = _normal_stop_label(r) if armed else "hard stop -20% margin"
         else:
             reason = "signal-flip" if flipped else None
         if reason:
@@ -757,8 +806,10 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
         else:
             tag = "LONG" if side > 0 else "SHORT"
             pl = (price / pos["entry"] - 1) * 100 * side
-            log(f"HOLD {symbol} {tag} @ {price:.4f} | {'trailing' if armed else 'SL-only'} stop {stop:.4f} "
-                f"| peak {peak:.4f} | P/L {pl:+.1f}% | {pos.get('strategy', 'news')}")
+            _mode = "ladder" if r.get("normal_exit_mode", "trail") == "ladder" else "trailing"
+            log(f"HOLD {symbol} {tag} @ {price:.4f} | {_mode if armed else 'SL-only'} stop {stop:.4f} "
+                f"| peak {peak:.4f} | P/L {pl:+.1f}% ({pl*pos.get('leverage',1):+.0f}% margin) "
+                f"| {pos.get('strategy', 'news')}")
 
     else:  # ---- flat: look for a new trade ----
         if _excluded(symbol, r):                       # do-not-trade list (majors / metals / stocks)
@@ -865,8 +916,14 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 if symbol in state:            # ONE open trade per coin across ALL strategies
                     log(f"skip {symbol}: a trade is already open on this coin (one-per-coin guard)")
                     return
-                leverage = auto_leverage(df, parr,     # normal trades keep their own (1x) cap,
+                leverage = auto_leverage(df, parr,     # normal trades keep their own cap,
                                          {**r, "max_leverage": r.get("normal_max_leverage", 1)})
+                # LEVERAGE FLOOR: the exit ladder/floor are margin-based, so at 1-2x a normal trade
+                # needed a 70-76% win rate just to break even (live: 54-62%) — the two worst buckets.
+                # Clamp into [normal_leverage_min, normal_max_leverage]; set min=1 to revert.
+                _lmin = int(r.get("normal_leverage_min", 1))
+                _lmax = int(r.get("normal_max_leverage", 5))
+                leverage = max(_lmin, min(int(leverage), _lmax))
                 guards.check_order(symbol, usdt, leverage)
                 _, sl, _, slp = auto_tp_sl(df, sig, price, r, leverage)
                 res = t.futures_market_order(symbol, "BUY" if sig > 0 else "SELL", usdt, leverage,

@@ -129,6 +129,14 @@
   "special_news_min_sentiment": 2,
   "special_news_max_age_min": 60,
 
+  "_normal_exit_note": "EXIT STRUCTURE for normal trades. 'ladder' = margin-based rungs (like special/gainer) + a full TP, NO trailing stop. 'trail' = the old price-% trailing stop (trail_* keys below). Why changed: the price-% trail is leverage-independent while the floor is margin-based, so risk/reward swung ~5x across leverage; at 2% it clipped the average winner at +2.3% price while losers ran to -5.4% (61% win rate yet net negative - capped upside, open downside). Backtest on 1302 pure-signal trades (no ADX/OI/confirmation gates, 12 coins, 4h entries/1h path): ladder+TP100 scored ~10x the trail's expectancy at 1x/3x/5x, and beat every trail width tested (2/4/6/8%). Adding a trail ON TOP of the ladder was worse, so the ladder runs alone. Set normal_exit_mode='trail' to revert everything.",
+  "normal_exit_mode": "ladder",
+  "normal_stop_ladder": [[25, 0], [50, 25], [75, 50]],
+  "normal_target_margin_pct": 100.0,
+  "_normal_leverage_min_note": "Normal leverage is clamped into [normal_leverage_min, normal_max_leverage]. At 1-2x a normal trade needed a 70-76% win rate just to break even (live actual: 54-62%) because the reward was a price-% trail while the risk was a margin-% floor. Set normal_leverage_min=1 to revert to the old 1-5x range.",
+  "normal_leverage_min": 3,
+
+  "_trail_note": "Only used when normal_exit_mode='trail' (the old structure). Kept so the change is fully reversible.",
   "trail_activation_pct": 2.0,
   "trail_pct_normal": 2.0,
   "trail_tighten_at_pct": 5.0,
