@@ -1353,7 +1353,15 @@ def _special_manage_stop(t, symbol, pos, price, r, state):
         cut_pct = float(r.get("gainer_underwater_cut_margin_pct", 5.0))
         age_min = (time.time() - pos.get("open_epoch", time.time())) / 60.0
         if age_min >= cut_min and margin <= -cut_pct:
-            reason = f"gainer underwater time-cut ({cut_min:.0f}m, {margin:+.0f}% margin)"
+            # Label the ACTUAL hold time as well as the rule. cut_min is a MINIMUM AGE, not a scheduled
+            # exit: past it the trade is closed the moment it is <= -cut_pct, which can be much later
+            # (METIS ran 144m because it was +3% at its 45m checkpoint). Showing only the threshold made
+            # the dashboard look inconsistent, and it read the CURRENT config, so a trade that spanned a
+            # config change was labelled with a rule that never governed it.
+            _h, _m = divmod(int(age_min), 60)
+            _held = f"{_h}h{_m:02d}m" if _h else f"{_m}m"
+            reason = (f"gainer underwater time-cut (held {_held}, rule >={cut_min:.0f}m, "
+                      f"{margin:+.0f}% margin)")
             if _safe_close(t, symbol, pos, reason, price, state):
                 log(f"GAINER {symbol}: still {margin:+.0f}% margin after {age_min:.0f}m "
                     f"(<= -{cut_pct:.0f}%, no rung) -> early time-cut close")
