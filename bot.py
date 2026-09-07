@@ -940,13 +940,24 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                                  "stop_placed": "placed" in str(stops)}
                 save_state(state)
                 cap_note = f" (intended {usdt})" if abs(size - usdt) > 0.01 else ""
+                _ladder_on = r.get("normal_exit_mode", "trail") == "ladder"
+                _lad = r.get("normal_stop_ladder", [[25, 0], [50, 25], [75, 50]])
+                _tgt = r.get("normal_target_margin_pct", 100)
+                _exit_txt = (f"ladder {', '.join(f'+{a:g}->' + ('BE' if b == 0 else f'+{b:g}') for a, b in _lad)}"
+                             f" | TP +{_tgt:g}% margin" if _ladder_on else f"trailing {slp}%")
                 log(f"OPEN {symbol} {'LONG' if sig > 0 else 'SHORT'} {size}USDT{cap_note} {leverage}x(auto) "
                     f"via {name} (+{ret:.0f}%, {ntr} trades, {conf} agree) | entry {entry:.4f} "
-                    f"SL {sl:.4f}(-{slp}%) | trailing {slp}% | stops: {stops}")
+                    f"SL {sl:.4f}(-{slp}%) | {_exit_txt} | stops: {stops}")
+                _exit_note = ((f"As profit grows the stop ladders up: "
+                               f"{', '.join(f'+{a:g}% -> ' + ('break-even' if b == 0 else f'+{b:g}%') for a, b in _lad)} "
+                               f"(all on margin), and it books the whole trade at +{_tgt:g}% profit on margin.")
+                              if _ladder_on else
+                              f"A {slp}% trailing stop follows the price up once the trade is in profit.")
                 note(f"Opened a {'LONG (betting up)' if sig > 0 else 'SHORT (betting down)'} trade on "
                      f"{_coin(symbol)} at {entry:.6g} with {size} USDT. Chose the {name} strategy "
                      f"because it scored best in the backtest (+{ret:.0f}%), and {conf} strategies "
-                     f"agreed on this direction. Safety stop-loss placed at {sl:.6g} ({slp}% away).")
+                     f"agreed on this direction. Safety stop-loss placed at {sl:.6g} ({slp}% away). "
+                     f"{_exit_note}")
 
 
 def _open_news_trade(t, symbol, direction, usdt, r, state, headline):
@@ -1549,7 +1560,18 @@ def run_auto(capital, max_coins=None):
     _be = _lad[0][0] if _lad else 25                                             # peak% at which stop -> BE
     _slo, _shi = r.get("special_leverage_min", 5), r.get("special_leverage_max", 10)
     _sstop, _stgt = r.get("special_stop_margin_pct", 20), r.get("special_target_margin_pct", 100)
-    _nlev, _nstop = r.get("normal_max_leverage", 5), r.get("stop_loss_pct", 20)
+    _gstop = r.get("gainer_stop_margin_pct", 20)                    # gainer keeps its own (wider) floor
+    _nlo, _nlev = r.get("normal_leverage_min", 1), r.get("normal_max_leverage", 5)
+    _nstop = r.get("stop_loss_pct", 20)
+    _nlad = r.get("normal_stop_ladder", [[25, 0], [50, 25], [75, 50]])
+    _ntgt = r.get("normal_target_margin_pct", 100)
+    _nexit = (f"a margin ladder ({', '.join(f'+{a:g}%->' + ('break-even' if b == 0 else f'+{b:g}%') for a, b in _nlad)})"
+              f" and a full close at +{_ntgt:g}% of margin"
+              if r.get("normal_exit_mode", "trail") == "ladder"
+              else "a trailing stop with a break-even clamp")
+    _gcut = (f", and cut early if still below -{r.get('gainer_underwater_cut_margin_pct', 5):g}% of margin after "
+             f"{r.get('gainer_underwater_cut_min', 35):g} min"
+             if r.get("gainer_underwater_cut_enabled", True) else "")
     note(f"--- Bot started. Wallet balance {start_bal:.0f} USDT, using {pct*100:.0f}% per trade "
          f"(~{start_bal*pct:.0f} USDT each, and the last trade takes whatever balance is left), "
          f"{total_cap} slots total: {spec_slots} special momentum trades (funded FIRST, {_slo:g}-{_shi:g}x, stop at "
@@ -1557,9 +1579,10 @@ def run_auto(capital, max_coins=None):
          f"{gain_slots} gainer trades (a coin entering the top-{r.get('gainer_top_n', 10)} 24h gainers list, "
          f"checked once every 15 minutes, only if open interest is up "
          f"{r.get('gainer_oi_pct', 2):g}%+ over {r.get('gainer_oi_lookback_hours', 4):g}h - "
-         f"same stop/target as specials, but {r.get('gainer_partial_frac', 0.5)*100:.0f}% is banked at "
-         f"+{r.get('gainer_partial_at_margin', 25):g}% and the rest runs), and {reg_slots} "
-         f"normal strategy trades (auto 1-{_nlev:g}x, -{_nstop:g}% margin stop, trailing stop with a break-even clamp). "
+         f"same ladder/target as specials but its own -{_gstop:g}% of margin stop, with "
+         f"{r.get('gainer_partial_frac', 0.5)*100:.0f}% banked at "
+         f"+{r.get('gainer_partial_at_margin', 25):g}% and the rest running{_gcut}), and {reg_slots} "
+         f"normal strategy trades (auto {_nlo:g}-{_nlev:g}x, -{_nstop:g}% margin stop, {_nexit}). "
          f"No news trades. On {'TESTNET (fake money)' if t.testnet else 'LIVE money'}. "
          f"Only trading normal when trend strength (ADX) is at least {r.get('min_adx', 0)}. "
          f"Watching open trades every {r.get('watch_interval_seconds', 1)}s, "

@@ -440,23 +440,39 @@ def dashboard():
         # (peak_margin). Using the stale price 'peak' for specials made the display follow price DOWN. ----
         peak_price = stt.get("peak", entry)
         peak_price = max(peak_price, mark) if side > 0 else min(peak_price, mark)
+        # NORMAL trades now use the same MARGIN-based ladder as specials (normal_exit_mode='ladder'),
+        # so their peak must be shown in margin % too — normals only store a PRICE peak.
+        _norm_ladder = (not stt.get("special")) and rules.get("normal_exit_mode", "trail") == "ladder"
         if stt.get("special"):
             cur_margin = (mark / entry - 1) * 100 * side * lev if entry else 0
             pm = stt.get("peak_margin")
             peak_profit = max(pm if pm is not None else cur_margin, cur_margin)   # true high-water margin %
+        elif _norm_ladder:
+            peak_profit = (peak_price / entry - 1) * 100 * side * lev if entry else 0
         else:
             peak_profit = (peak_price / entry - 1) * 100 * side if entry else 0
+        peak_lbl = (f'{peak_profit:+.1f}% margin' if (stt.get("special") or _norm_ladder)
+                    else f'{peak_profit:+.1f}%')
         col = "#178a3a" if pl >= 0 else "#c0392b"
         # ---- middle field ----
-        if stt.get("special"):
-            ladder = rules.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50]])
-            tgt_m = rules.get("special_target_margin_pct", 100)
-            sp_stop = rules.get("special_stop_margin_pct", 20)     # -X% hard floor (from config, not hardcoded)
-            rung = int(stt.get("rung") or 0)
+        if stt.get("special") or _norm_ladder:
+            if stt.get("special"):
+                ladder = rules.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50]])
+                tgt_m = rules.get("special_target_margin_pct", 100)
+                # PER-TYPE hard floor — gainer and special no longer share one value
+                hard_m = (rules.get("gainer_stop_margin_pct", 20) if stt.get("gainer")
+                          else rules.get("special_stop_margin_pct", 20))
+                rung = int(stt.get("rung") or 0)
+            else:                                                  # NORMAL in ladder mode
+                ladder = rules.get("normal_stop_ladder", [[25, 0], [50, 25], [75, 50]])
+                tgt_m = rules.get("normal_target_margin_pct", 100)
+                hard_m = rules.get("stop_loss_pct", 20)
+                # normals don't persist a 'rung', so derive it from the peak (margin %)
+                rung = sum(1 for trig, _ in ladder if peak_profit >= trig)
             if rung <= 0:                                          # still on the hard-floor stop
                 eff_sl = sl
                 nxt = ladder[0][0] if ladder else 25
-                mid = (f'🔒 stop -{sp_stop:g}% margin &middot; ladders up at +{nxt:g}% '
+                mid = (f'🔒 stop -{hard_m:g}% margin &middot; ladders up at +{nxt:g}% '
                        f'&middot; full close +{tgt_m:g}% margin')
             else:                                                 # ladder engaged -> stop moved up
                 cur_stop = ladder[rung - 1][1]                    # 0 = break-even, else +25/50/75
@@ -467,7 +483,7 @@ def dashboard():
                 mid = (f'🔒 stop locked at {stop_lbl}{nxt_txt} '
                        f'&middot; full close +{tgt_m:g}% margin')
             sl_txt = fnum(eff_sl)
-        else:
+        else:                                                     # legacy % trailing stop
             sl_txt = fnum(sl)
             if peak_profit >= t_act:                              # trailing ARMED -> open lock 🔓
                 tpct = t_tight if peak_profit >= t_tighten else t_norm
@@ -502,7 +518,7 @@ def dashboard():
             f'<span style="display:block;color:{col};font-size:13px">{upnl:+.2f} USDT</span>'
             f'<span class="sub" style="display:block;margin:0;font-size:11px">price {pl:+.1f}%</span></span></div>'
             f'<div class="sub">enter {fnum(entry)} &middot; now {fnum(mark)} &middot; stoploss {sl_txt} '
-            f'&middot; {mid} &middot; peak {peak_profit:+.1f}% &middot; lev {lev}x</div>'
+            f'&middot; {mid} &middot; peak {peak_lbl} &middot; lev {lev}x</div>'
             f'<div class="sub">margin ${margin_used:,.2f} &middot; open for {open_for}</div>'
             f'<div class="track"><div class="eline" style="left:66.7%"></div>'
             f'<div class="dot" style="left:{posp:.0f}%;background:{col}"></div></div></div>')
