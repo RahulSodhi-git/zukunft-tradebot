@@ -11,6 +11,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
+from ui_theme import dashboard_theme
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
@@ -67,31 +68,32 @@ def btc_ticker():
 
 
 st.set_page_config(page_title="Vivek Trading Bot", page_icon="🤖", layout="wide")
+dashboard_theme()
 try:                                            # live auto-refresh ~every 3s (non-blocking clean rerun)
     from streamlit_autorefresh import st_autorefresh
     st_autorefresh(interval=10000, key="dash_autorefresh")
 except Exception:
     pass
 st.markdown("""<style>
-.scard{background:#f5f7fa;border:1px solid #e6e9ef;border-radius:12px;padding:.7rem .9rem}
-.scard .lbl{color:#667085;font-size:12px}.scard .val{font-size:20px;font-weight:500;margin-top:.1rem}
-.poscard{background:#f5f7fa;border:1px solid #e6e9ef;border-radius:12px;padding:.7rem .9rem;margin-bottom:.5rem}
+.scard{background:var(--dash-surface);border:1px solid var(--dash-border);border-radius:12px;padding:.7rem .9rem}
+.scard .lbl{color:var(--dash-muted);font-size:12px}.scard .val{font-size:20px;font-weight:500;margin-top:.1rem}
+.poscard{background:var(--dash-surface);border:1px solid var(--dash-border);border-radius:12px;padding:.7rem .9rem;margin-bottom:.5rem}
 .badge{font-size:11px;padding:.1rem .45rem;border-radius:20px;font-weight:500}
-.sub{color:#667085;font-size:12px;margin-top:.2rem}
-.track{position:relative;height:6px;background:#e6e9ef;border-radius:20px;margin-top:.5rem}
-.eline{position:absolute;top:-3px;width:2px;height:12px;background:#98a2b3}
+.sub{color:var(--dash-muted);font-size:12px;margin-top:.2rem}
+.track{position:relative;height:6px;background:var(--dash-border);border-radius:20px;margin-top:.5rem}
+.eline{position:absolute;top:-3px;width:2px;height:12px;background:var(--dash-subtle)}
 .dot{position:absolute;top:-3px;width:12px;height:12px;border-radius:50%;transform:translateX(-50%)}
-.feed{background:#f5f7fa;border:1px solid #e6e9ef;border-radius:12px;padding:.2rem .9rem}
-.fitem{display:flex;gap:.55rem;align-items:baseline;padding:.35rem 0;border-bottom:1px solid #e6e9ef;font-size:14px}
-.fitem:last-child{border-bottom:none}.ft{color:#667085;font-size:12px;min-width:44px}
+.feed{background:var(--dash-surface);border:1px solid var(--dash-border);border-radius:12px;padding:.2rem .9rem}
+.fitem{display:flex;gap:.55rem;align-items:baseline;padding:.35rem 0;border-bottom:1px solid var(--dash-border);font-size:14px}
+.fitem:last-child{border-bottom:none}.ft{color:var(--dash-muted);font-size:12px;min-width:44px}
 .h{font-size:16px;font-weight:500;margin:1.2rem 0 .5rem}
-.hwrap{max-height:460px;overflow:auto;background:#fff;border:1px solid #e6e9ef;border-radius:12px}
+.hwrap{max-height:460px;overflow:auto;background:var(--dash-bg);border:1px solid var(--dash-border);border-radius:12px}
 .htbl{width:100%;border-collapse:collapse;font-size:13px}
-.htbl th{position:sticky;top:0;background:#f5f7fa;text-align:left;color:#667085;font-weight:500;
-         font-size:11px;padding:.5rem .6rem;border-bottom:1px solid #e6e9ef;white-space:nowrap}
-.htbl td{padding:.45rem .6rem;border-bottom:1px solid #eef1f6;white-space:nowrap}
+.htbl th{position:sticky;top:0;background:var(--dash-surface);text-align:left;color:var(--dash-muted);font-weight:500;
+         font-size:11px;padding:.5rem .6rem;border-bottom:1px solid var(--dash-border);white-space:nowrap}
+.htbl td{padding:.45rem .6rem;border-bottom:1px solid var(--dash-border);white-space:nowrap}
 .htbl tr:last-child td{border-bottom:none}
-.rsub{color:#98a2b3;font-size:11px}
+.rsub{color:var(--dash-subtle);font-size:11px}
 </style>""", unsafe_allow_html=True)
 
 st.title("🤖 Vivek Trading Bot")
@@ -368,7 +370,7 @@ def dashboard():
             pass
 
     # ---- status bar ----
-    dot = "#178a3a" if run else "#98a2b3"
+    dot = "var(--dash-positive)" if run else "var(--dash-subtle)"
     status = "Bot running" if run else "Bot stopped"
     mode = "testnet" if testnet else "LIVE"
     win = (f"{sum(1 for x in realized if x['amount'] > 0) / len(realized) * 100:.0f}%"
@@ -378,7 +380,7 @@ def dashboard():
         f'<div style="display:flex;align-items:center;gap:.6rem;margin:.4rem 0 1rem">'
         f'<span style="width:9px;height:9px;border-radius:50%;background:{dot};display:inline-block"></span>'
         f'<span style="font-size:16px;font-weight:500">{status}</span>'
-        f'<span class="badge" style="background:#eef1f6;color:#667085">{mode}</span></div>',
+        f'<span class="badge" style="background:var(--dash-border);color:var(--dash-muted)">{mode}</span></div>',
         unsafe_allow_html=True)
 
     # ---- live BTC 24h the bot gates on (SAME value the trading loop reads) + live perp price ----
@@ -387,26 +389,26 @@ def dashboard():
         st.markdown('<div class="sub" style="margin:0 0 1rem">BTC 24h (bot gate): unavailable right now — '
                     'retrying automatically</div>', unsafe_allow_html=True)
     else:
-        _c = "#178a3a" if _btc >= 0 else "#c0392b"
+        _c = "var(--dash-positive)" if _btc >= 0 else "var(--dash-negative)"
         _arrow = "▲" if _btc >= 0 else "▼"
 
         def _gate(on, thr):                       # ✓/✗ against the CURRENT BTC 24h, from live config
             if not on:
-                return '<span style="color:#98a2b3">off</span>'
+                return '<span style="color:var(--dash-subtle)">off</span>'
             ok = _btc >= thr
-            return (f'<span style="color:{"#178a3a" if ok else "#c0392b"};font-weight:500">'
+            return (f'<span style="color:{"var(--dash-positive)" if ok else "var(--dash-negative)"};font-weight:500">'
                     f'{"✓" if ok else "✗"} ≥{thr:g}%</span>')
 
         _g = _gate(rules.get("gainer_btc24_filter", False), float(rules.get("gainer_btc24_min_pct", 0)))
         _sp = _gate(rules.get("special_btc24_filter", False), float(rules.get("special_btc24_min_pct", 1)))
         _nm = _gate(True, float(rules.get("normal_strategy_btc24_min_pct", 0)))   # SAR / EMA Fast / TRIX
-        _price_html = (f'<span style="font-size:15px;font-weight:600;color:#101828">${_px:,.1f}</span>'
+        _price_html = (f'<span style="font-size:15px;font-weight:600;color:var(--dash-text)">${_px:,.1f}</span>'
                        f'<span class="sub" style="margin:0">BTCUSDT-perp</span>') if _px else ''
         st.markdown(
-            f'<div style="display:flex;align-items:center;gap:.85rem;flex-wrap:wrap;background:#f5f7fa;'
-            f'border:1px solid #e6e9ef;border-left:4px solid {_c};border-radius:12px;'
+            f'<div style="display:flex;align-items:center;gap:.85rem;flex-wrap:wrap;background:var(--dash-surface);'
+            f'border:1px solid var(--dash-border);border-left:4px solid {_c};border-radius:12px;'
             f'padding:.55rem .9rem;margin:0 0 1rem">'
-            f'<span style="color:#667085;font-size:12px">BTC 24h &middot; bot gate</span>'
+            f'<span style="color:var(--dash-muted);font-size:12px">BTC 24h &middot; bot gate</span>'
             f'<span style="font-size:23px;font-weight:600;color:{_c};line-height:1">{_arrow} {_btc:+.2f}%</span>'
             f'{_price_html}'
             f'<span class="sub" style="margin:0">Gainer {_g} &nbsp;&middot;&nbsp; Special {_sp} '
@@ -453,7 +455,7 @@ def dashboard():
             peak_profit = (peak_price / entry - 1) * 100 * side if entry else 0
         peak_lbl = (f'{peak_profit:+.1f}% margin' if (stt.get("special") or _norm_ladder)
                     else f'{peak_profit:+.1f}%')
-        col = "#178a3a" if pl >= 0 else "#c0392b"
+        col = "var(--dash-positive)" if pl >= 0 else "var(--dash-negative)"
         # ---- middle field ----
         if stt.get("special") or _norm_ladder:
             if stt.get("special"):
@@ -489,7 +491,7 @@ def dashboard():
                 tpct = t_tight if peak_profit >= t_tighten else t_norm
                 tstop = peak_price * (1 - tpct / 100) if side > 0 else peak_price * (1 + tpct / 100)
                 locked = (tstop / entry - 1) * 100 * side         # profit locked in
-                lcol = "#178a3a" if locked >= 0 else "#c0392b"
+                lcol = "var(--dash-positive)" if locked >= 0 else "var(--dash-negative)"
                 mid = (f'🔓 trail {tpct:g}% @ {fnum(tstop)} &rarr; '
                        f'<span style="color:{lcol}">{locked:+.1f}% locked</span>')
             else:                                                 # NOT armed -> closed lock 🔒
@@ -505,7 +507,7 @@ def dashboard():
             tag_html = '<span class="sub" style="margin:0">📰 news</span>'
         else:
             tag_html = f'<span class="sub" style="margin:0">{strat}</span>'
-        bcol = "#178a3a" if side > 0 else "#c0392b"
+        bcol = "var(--dash-positive)" if side > 0 else "var(--dash-negative)"
         bbg = "rgba(23,138,58,.12)" if side > 0 else "rgba(192,57,43,.12)"
         arrow, txt = ("▲", "long") if side > 0 else ("▼", "short")
         posp = max(0, min(100, (pl + 20) / 30 * 100))
@@ -542,14 +544,14 @@ def dashboard():
                 rows = ""
                 for p in picks:
                     sg = p.get("signal", 0)
-                    sc = "#178a3a" if sg > 0 else "#c0392b"
+                    sc = "var(--dash-positive)" if sg > 0 else "var(--dash-negative)"
                     sd = "long" if sg > 0 else "short"
                     fire = " 🔥" if p.get("volume_flag") else ""
                     rows += (f'<div class="fitem"><span style="font-weight:500;min-width:100px">{p.get("symbol")}</span>'
                              f'<span style="color:{sc};min-width:46px">{sd}</span>'
-                             f'<span style="color:#667085;flex:1">{p.get("strategy", "")}</span>'
+                             f'<span style="color:var(--dash-muted);flex:1">{p.get("strategy", "")}</span>'
                              f'<span style="min-width:70px">{p.get("confirmations", "?")} agree</span>'
-                             f'<span style="color:#667085;min-width:80px">net {p.get("net", "?")}%{fire}</span></div>')
+                             f'<span style="color:var(--dash-muted);min-width:80px">net {p.get("net", "?")}%{fire}</span></div>')
                 rec_html = f'<div class="feed">{rows}</div><div class="sub">updated {rd.get("time", "")}</div>'
             else:
                 rec_html = '<div class="sub">All top picks are already open, or none pass the rules right now.</div>'
@@ -570,16 +572,16 @@ def dashboard():
             tm, msg = parts[0], parts[1]
             low = msg.lower()
             if msg.startswith("OPEN"):
-                c, m = "#178a3a", "opened " + msg[5:].split(" | ")[0]
+                c, m = "var(--dash-positive)", "opened " + msg[5:].split(" | ")[0]
             elif msg.startswith("CLOSE"):
-                c = "#c0392b" if "stop" in low else "#178a3a"
+                c = "var(--dash-negative)" if "stop" in low else "var(--dash-positive)"
                 m = "closed " + msg[6:]
             elif "news trade" in low:
-                c, m = "#178a3a", msg
+                c, m = "var(--dash-positive)", msg
             elif "auto bot start" in low:
-                c, m = "#178a3a", msg
+                c, m = "var(--dash-positive)", msg
             elif any(w in low for w in ("skip", "cooldown", "blocked", "batch limit")):
-                c, m = "#98a2b3", msg.split(" | ")[0]
+                c, m = "var(--dash-subtle)", msg.split(" | ")[0]
             else:
                 continue
             items += (f'<div class="fitem"><span class="ft">{tm[:5]}</span>'
@@ -604,8 +606,8 @@ def dashboard():
         rows = ""
         for ln in reversed(lines[-25:]):
             when, _, what = ln.partition("  ")
-            c = "#178a3a" if "Opened" in what or "PROFIT" in what else (
-                "#c0392b" if "LOSS" in what else "#98a2b3")
+            c = "var(--dash-positive)" if "Opened" in what or "PROFIT" in what else (
+                "var(--dash-negative)" if "LOSS" in what else "var(--dash-subtle)")
             rows += (f'<div class="fitem"><span class="ft">{when[11:16]}</span>'
                      f'<span style="color:{c}">●</span><span>{what}</span></div>')
         st.markdown(f'<div class="feed">{rows}</div>', unsafe_allow_html=True)
@@ -658,22 +660,22 @@ def dashboard():
                    "⚡ special" if typ.startswith("special") else (strat or typ))
             when = str(rr.get("close_time", ""))
             side = str(rr.get("side", "") or "").upper()
-            side_html = (f'<span style="color:#178a3a;font-weight:600">▲ LONG</span>' if side == "LONG"
-                         else f'<span style="color:#c0392b;font-weight:600">▼ SHORT</span>' if side == "SHORT"
+            side_html = (f'<span style="color:var(--dash-positive);font-weight:600">▲ LONG</span>' if side == "LONG"
+                         else f'<span style="color:var(--dash-negative);font-weight:600">▼ SHORT</span>' if side == "SHORT"
                          else "—")
             reason = str(rr.get("exit_reason", "") or "—")
             held = _held(rr.get("open_time", ""), rr.get("close_time", ""))
             margin, pnl, pct = _num(rr.get("margin_usdt")), _num(rr.get("pnl_usdt")), _num(rr.get("pnl_%"))
             margin_txt = f"${margin:,.0f}" if margin else "—"
             if pnl is None:
-                pcol, usd = "#667085", "—"
+                pcol, usd = "var(--dash-muted)", "—"
             else:
-                pcol = "#178a3a" if pnl >= 0 else "#c0392b"
+                pcol = "var(--dash-positive)" if pnl >= 0 else "var(--dash-negative)"
                 usd = f"+${pnl:.2f}" if pnl >= 0 else f"−${abs(pnl):.2f}"
             if pct is None:
-                ccol, pct_txt = "#667085", "—"
+                ccol, pct_txt = "var(--dash-muted)", "—"
             else:
-                ccol = "#178a3a" if pct >= 0 else "#c0392b"
+                ccol = "var(--dash-positive)" if pct >= 0 else "var(--dash-negative)"
                 pct_txt = f"{pct:+.1f}%"
             rows += (f'<tr><td class="rsub">{when}</td><td style="font-weight:500">{coin}</td>'
                      f'<td>{side_html}</td><td class="rsub">{tag}</td>'
