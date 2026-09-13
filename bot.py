@@ -12,23 +12,33 @@ import json
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 
 import numpy as np
 
 from data import get_ohlcv, crypto_perp_symbols
 from indicators import adx
 from strategies import STRATEGIES
-from signals import pick_best_strategy, latest_signal, auto_tp_sl, auto_leverage, higher_tf_trend
+from signals import pick_best_strategy, latest_signal, auto_tp_sl, auto_leverage, higher_tf_trend, HISTORY
 
 _HIGHER_TF = {"1m": "15m", "3m": "1h", "5m": "1h", "15m": "4h", "30m": "4h", "1h": "4h",
               "2h": "1d", "4h": "1d", "6h": "1d", "8h": "1d", "12h": "1d", "1d": "1w", "3d": "1w", "1w": "1M"}
 from trader.client import BinanceTrader
 from trader import guards
-from trader import coinalyze          # cross-exchange OI gate (Coinalyze -> Binance -> fail-closed)
+from trader import coinalyze          # Coinalyze first, direct Binance fallback
+
+_READ_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="market-read")
+
+
+def _read_with_watch(t, r, state, fn, *args, **kwargs):
+    """Keep exits on the owner thread while a slow, read-only task runs."""
+    future = _READ_POOL.submit(fn, *args, **kwargs)
+    while not wait([future], timeout=max(0.1, float(r.get("watch_seconds", 1))))[0]:
+        watch_positions(t, r, state)
+    return future.result()
 
 STATE_FILE = "bot_state.json"
 TIMEFRAME = "1h"
-HISTORY = 500
 LOSS_TIMES = {}    # coin -> [epoch of each losing close]; N losses within loss_ban_hours -> banned
 LAST_CLOSE = {}    # coin -> (epoch_closed, timeframe) for the short re-entry cooldown
 RECENT_OPENS = []  # timestamps of recent opens (spreads new trades out over time)
@@ -117,7 +127,7 @@ def _open_size(t, r, cap_now):
     try:
         avail = float(t.fut.futures_account()["availableBalance"]) * 0.97   # 3% buffer for fees/slippage
     except Exception:
-        avail = want
+        avail = 0.0
     return round(max(0.0, min(want, avail)), 2)
 
 
@@ -128,10 +138,13 @@ def _filled_margin(res, fallback):
     show the true margin, not the pre-cap intention."""
     try:
         if isinstance(res, dict) and res.get("margin") and float(res["margin"]) > 0:
-            return round(float(res["margin"]), 2)
+            value = float(res["margin"])
+            qty = float(res.get("filled_qty", 0))
+            if np.isfinite(value) and np.isfinite(qty) and qty > 0:
+                return value
     except Exception:
         pass
-    return fallback
+    raise ValueError("No verified filled margin; no position will be recorded")
 
 
 def _fill_entry(res, fallback):
@@ -140,10 +153,12 @@ def _fill_entry(res, fallback):
     P&L and the -20% floor are measured from the true entry, not the pre-order ticker."""
     try:
         if isinstance(res, dict) and res.get("avg_price") and float(res["avg_price"]) > 0:
-            return float(res["avg_price"])
+            value = float(res["avg_price"])
+            if np.isfinite(value):
+                return value
     except Exception:
         pass
-    return fallback
+    raise ValueError("No verified entry price")
 
 
 def _capital_now(t, fallback):
@@ -227,9 +242,12 @@ def _load_reentry():
     global LAST_CLOSE, LOSS_TIMES
     try:
         if os.path.exists(REENTRY_FILE):
-            d = json.load(open(REENTRY_FILE))
+            with open(REENTRY_FILE) as handle:
+                d = json.load(handle)
             LAST_CLOSE = {k: tuple(v) for k, v in (d.get("last_close") or {}).items()}
             LOSS_TIMES = {k: [float(x) for x in v] for k, v in (d.get("loss_times") or {}).items()}
+            RECENT_OPENS[:] = [float(x) for x in d.get("recent_opens", [])]
+            LAST_NORMAL_CLOSE[0] = float(d.get("last_normal_close", 0))
     except Exception:
         pass
 
@@ -242,7 +260,10 @@ def _save_reentry():
         lc = {k: list(v) for k, v in LAST_CLOSE.items() if v and now - v[0] < 86_400}
         lt = {k: [x for x in v if now - x < 172_800] for k, v in LOSS_TIMES.items()}
         lt = {k: v for k, v in lt.items() if v}
-        json.dump({"last_close": lc, "loss_times": lt}, open(REENTRY_FILE, "w"))
+        with open(REENTRY_FILE + ".tmp", "w") as handle:
+            json.dump({"last_close": lc, "loss_times": lt, "recent_opens": RECENT_OPENS,
+                       "last_normal_close": LAST_NORMAL_CLOSE[0]}, handle)
+        os.replace(REENTRY_FILE + ".tmp", REENTRY_FILE)
     except Exception as e:
         log(f"reentry-state save failed: {e}")
 
@@ -289,7 +310,9 @@ def _load_gainer_prev():
 
 def _save_gainer_prev(bar, top):
     try:
-        json.dump({"bar": bar, "top": sorted(top)}, open(GAINER_PREV_FILE, "w"))
+        with open(GAINER_PREV_FILE + ".tmp", "w") as handle:
+            json.dump({"bar": bar, "top": sorted(top)}, handle)
+        os.replace(GAINER_PREV_FILE + ".tmp", GAINER_PREV_FILE)
     except Exception as e:
         log(f"gainer prev-top save failed: {e}")
 
@@ -313,6 +336,8 @@ def _gainer_candidates(r, state):
     if not cur:
         return []
     prev = GAINER_PREV_TOP
+    if bar - GAINER_LAST_BAR[0] != max(60, int(r.get("gainer_bar_seconds", 900))):
+        prev = None
     cur_set = set(cur)
     GAINER_LAST_BAR[0] = bar
     GAINER_PREV_TOP = cur_set
@@ -342,7 +367,7 @@ def _gainer_oi_ok(t, symbol, r):
     the move; rising price + flat/falling OI = a short squeeze that fades. FAILS CLOSED."""
     hrs = float(r.get("gainer_oi_lookback_hours", 4))
     need = float(r.get("gainer_oi_pct", 2.0))
-    # OI SOURCE: cross-exchange Coinalyze -> Binance fallback -> None (fail-closed). (validated best.)
+    # Same provider order and data validation for every trade type.
     chg, src = coinalyze.oi_change(symbol, hrs, t)
     if chg is None:                                     # both Coinalyze AND Binance failed
         if r.get("gainer_oi_fail_closed", True):
@@ -374,12 +399,14 @@ def _btc_24h_change(r):
         from data import _get, FUT_HOSTS
         tk = _get(FUT_HOSTS, "/fapi/v1/ticker/24hr", {"symbol": "BTCUSDT"})
         pct = float(tk.get("priceChangePercent"))
+        if not np.isfinite(pct):
+            raise ValueError("Non-finite BTC change")
         _BTC24["pct"] = pct
         _BTC24["ts"] = now
         return pct
     except Exception as e:
         log(f"BTC 24h fetch failed: {e}")
-        return _BTC24["pct"]                                    # last good value, or None if never got one
+        return None                                            # expired values cannot confirm a regime
 
 
 def _btc_regime_ok(r, kind):
@@ -428,16 +455,16 @@ def _do_gainer_trades(t, r, state, cap_now, total_cap):
     """Fill the GAINER slots from top-10-gainers crossings that pass the 4h OI gate."""
     if not r.get("gainer_enabled", True):
         return
+    cands = _read_with_watch(t, r, state, _gainer_candidates, r, state)
     free = min(int(r.get("gainer_slots", 2)) - sum(1 for v in state.values() if v.get("gainer")),
                total_cap - len(state))
     if free <= 0:
         return
-    cands = _gainer_candidates(r, state)                # ALWAYS run: advances the top-list every bar
     if not cands:
         return
     if not _btc_regime_ok(r, "gainer"):                 # BTC rolling-24h regime gate (toggleable, >=0%)
         return                                          # (after the list update -> no stale-crossing burst)
-    coinalyze.prime([c["symbol"] for c in cands],       # one batched OI request for all candidates
+    _read_with_watch(t, r, state, coinalyze.prime, [c["symbol"] for c in cands],
                     r.get("gainer_oi_lookback_hours", 4))
     min_usdt = r.get("min_trade_usdt", 5.0)
     tradable = t.tradable_symbols()                     # only coins THIS exchange lists (-1121)
@@ -449,7 +476,7 @@ def _do_gainer_trades(t, r, state, cap_now, total_cap):
             continue
         if tradable and sym not in tradable:
             continue
-        if not _gainer_oi_ok(t, sym, r):                # the validated 4h OI confirmation
+        if not _read_with_watch(t, r, state, _gainer_oi_ok, t, sym, r):
             continue
         usdt = _open_size(t, r, cap_now)
         if usdt < min_usdt:
@@ -457,7 +484,6 @@ def _do_gainer_trades(t, r, state, cap_now, total_cap):
             break
         if _open_special_trade(t, sym, c["direction"], usdt, r, state, c["reason"], gainer=True):
             free -= 1
-            RECENT_OPENS.append(time.time())
 
 
 def _excluded(symbol, r):
@@ -501,7 +527,9 @@ def load_state():
 
 
 def save_state(s):
-    json.dump(s, open(STATE_FILE, "w"), indent=2)
+    with open(STATE_FILE + ".tmp", "w") as handle:
+        json.dump(s, handle, indent=2)
+    os.replace(STATE_FILE + ".tmp", STATE_FILE)
 
 
 def save_recommendations(picks):
@@ -592,6 +620,7 @@ def _record_close(pos, symbol, exit_price, reason, t=None):
                 f"for the special_tp_cooldown_hours window")
         if not pos.get("special") and not pos.get("news"):    # a NORMAL trade closed -> start the rest
             LAST_NORMAL_CLOSE[0] = time.time()
+        _save_reentry()
         pnl_txt = f"{pnl_usd:+.2f} USDT ({pnl_pct:+.1f}% on margin)" if pnl_usd is not None else "see exchange"
         leg_txt = f" [remaining leg — {booked:+.2f} already booked in a partial]" if booked else ""
         note(f"Closed {_coin(symbol)} ({'long' if side > 0 else 'short'}) at {exit_price:.6g}. "
@@ -617,49 +646,14 @@ def _record_close(pos, symbol, exit_price, reason, t=None):
         })
     except Exception as e:
         log(f"history record failed ({symbol}): {e}")
+        return False
+    return True
 
 
 def _trail_level(pos, price, r):
-    """Update the peak and work out where the stop currently sits.
-    Shared by the fast 1s watcher AND the slow loop so they can never disagree.
-
-    TWO MODES (normal_exit_mode):
-      'trail'  — the original PRICE-%% trailing stop (activation + trail distance in price %).
-      'ladder' — special/gainer-style MARGIN-based ladder: as peak profit-on-margin climbs, the stop
-                 ratchets up (+25%->break-even, +50%->+25%, +75%->+50%); below the first rung the hard
-                 floor is the only stop, and a full take-profit is handled by _normal_tp_margin().
-    Why: the price-% trail is leverage-INDEPENDENT while the floor is margin-based, so risk/reward
-    swung ~5x across leverage; and at 2% it clipped the average winner at +2.3% price while losers ran
-    to -5.4%. Backtested (1302 pure-signal trades, no gates): the ladder is ~10x the expectancy of the
-    trail at every leverage tested. Set normal_exit_mode='trail' to revert.
-    Returns (stop_price, armed, peak)."""
-    side, entry = pos["side"], pos["entry"]
-    peak = pos.get("peak", entry)
-    peak = max(peak, price) if side > 0 else min(peak, price)   # best price reached so far
+    from exit_rules import normal_stop
+    stop, armed, peak = normal_stop(pos, price, r)
     pos["peak"] = peak
-    peak_profit = (peak / entry - 1) * 100 * side
-    if r.get("normal_exit_mode", "trail") == "ladder":
-        lev = pos.get("leverage", 1) or 1
-        peak_margin = peak_profit * lev                         # peak profit ON MARGIN (%)
-        rung = None
-        for trig, sl_m in r.get("normal_stop_ladder", [[25, 0], [50, 25], [75, 50]]):
-            if peak_margin >= trig:
-                rung = sl_m
-        if rung is None:
-            return pos["sl"], False, peak                       # below the first rung -> hard floor only
-        stop = entry * (1 + (rung / lev) / 100 * side)          # margin-% rung -> price
-        stop = max(stop, pos["sl"]) if side > 0 else min(stop, pos["sl"])
-        return stop, True, peak
-    stop = pos["sl"]                                            # below activation: hard SL only
-    armed = peak_profit >= r.get("trail_activation_pct", 2.0)
-    if armed:                                                   # trailing kicks in after +act% profit
-        trail = (r.get("trail_pct_tight", 1.2) if peak_profit >= r.get("trail_tighten_at_pct", 5.0)
-                 else r.get("trail_pct_normal", 2.0))           # tighten once deep in profit
-        stop = (max(pos["sl"], peak * (1 - trail / 100)) if side > 0
-                else min(pos["sl"], peak * (1 + trail / 100)))
-        # BREAKEVEN CLAMP: once armed, the stop is never worse than entry — an armed trade can
-        # give back its gains but can NEVER trail into a loss.
-        stop = max(stop, entry) if side > 0 else min(stop, entry)
     return stop, armed, peak
 
 
@@ -686,15 +680,68 @@ def _safe_close(t, symbol, pos, reason, price, state):
     """Fix #1: CLOSE FIRST, verify the exchange is really flat, and ONLY THEN record + drop it.
     If the close is rejected (thin coin), the position is KEPT and retried next cycle — never
     logged as a phantom 'closed' trade. Returns True only if actually closed."""
+    if not pos.get("close_intent"):
+        pos["close_intent"] = {"reason": reason, "created": time.time()}
+        save_state(state)
+        note(f"Exit pending for {_coin(symbol)}: {reason}. New entries blocked until resolved.")
+    if time.time() - pos.get("close_attempt_at", 0) < 2:
+        return False
+    reason = pos["close_intent"]["reason"]
+    pos["close_attempt_at"] = time.time()
     if t.force_close(symbol):                        # market, with a limit fallback for thin coins
+        price = t.exit_fill_price(symbol, int(pos.get("open_epoch", 0) * 1000), pos["side"], pos.get("qty"))
         t.cancel_open_orders(symbol)
-        _record_close(pos, symbol, price, reason, t)    # record ONLY after the exchange confirms flat
+        if _record_close(pos, symbol, price, reason, t) is False:
+            return False  # Keep the durable exit until its history row is safely recorded.
         state.pop(symbol, None)
         save_state(state)
         log(f"CLOSE {symbol} @ {price:.6g}  ({reason})")
         return True
-    log(f"{symbol}: close FAILED ({reason}) - position kept, will retry (thin/illiquid)")
+    detail = getattr(t, "last_close_error", None) or "exchange closure not confirmed"
+    log(f"{symbol}: close FAILED ({reason}) - position kept; {detail}")
     return False
+
+
+def _entry_safety_ok(t, state):
+    if any(p.get("close_intent") or p.get("execution_uncertain") or not p.get("stop_placed", False)
+           or p.get("protection_status") in {"missing", "terminal", "unknown"} for p in state.values()):
+        return False
+    try:
+        return not t._pending_entries()
+    except Exception:
+        return False
+
+
+def _entry_liquidity(t, symbol, side, usdt, leverage, r):
+    return t.check_entry_liquidity(symbol, side, usdt, leverage,
+                                   r.get("entry_max_spread_pct", 0.5),
+                                   r.get("entry_max_estimated_slippage_pct", 0.5))
+
+
+def _check_protection(t, sym, pos, r, state):
+    if time.time() - pos.get("stop_checked_at", 0) < r.get("stop_status_poll_seconds", 3):
+        return
+    try:
+        status = t.stop_status(sym, pos["side"], pos["sl"], int(pos.get("open_epoch", 0) * 1000))
+    except Exception as exc:
+        status = {"status": "unknown", "reason": str(exc)}
+    pos["protection_status"] = status["status"]
+    pos["stop_checked_at"] = time.time()
+    pos["stop_placed"] = status["status"] == "active"
+    if status["status"] == "active":
+        pos.pop("protection_unknown_since", None)
+        pos["exchange_stop_id"] = status.get("id")
+    elif status["status"] == "unknown":
+        since = pos.setdefault("protection_unknown_since", time.time())
+        if time.time() - since >= r.get("stop_unknown_timeout_seconds", 15):
+            pos.setdefault("close_intent", {"reason": "stop protection cannot be verified", "created": time.time()})
+    else:
+        pos.setdefault("close_intent", {"reason": "exchange stop " + status["status"] + ": " + status.get("reason", ""),
+                                       "created": time.time()})
+    if status["status"] != "active" and time.time() - pos.get("safety_alert_at", 0) >= 60:
+        note(f"SAFETY: {_coin(sym)} stop is {status['status']}. New entries blocked. {status.get('reason', '')}")
+        pos["safety_alert_at"] = time.time()
+    save_state(state)
 
 
 def watch_positions(t, r, state):
@@ -707,11 +754,10 @@ def watch_positions(t, r, state):
         pos = state.get(sym)
         try:
             if pos:
-                px = t.futures_price(sym)
-                _safe_close(t, sym, pos, "manual close (dashboard)", px, state)
+                _safe_close(t, sym, pos, "manual close (dashboard)", pos["entry"], state)
             else:                                        # not tracked but maybe open on the exchange
-                t.force_close(sym)
-                t.cancel_open_orders(sym)
+                if t.force_close(sym):
+                    t.cancel_open_orders(sym)
             log(f"MANUAL CLOSE requested for {sym}")
         except Exception as e:
             log(f"manual close {sym} failed: {e}")
@@ -720,10 +766,24 @@ def watch_positions(t, r, state):
     try:
         prices = t.futures_prices_all()          # ONE request for all symbols
     except Exception:
-        return                                   # network blip: the slow loop still covers us
+        prices = {}                              # persistent exits do not depend on the price feed
     for sym in list(state.keys()):
         pos, price = state.get(sym), prices.get(sym)
-        if not pos or not price:
+        if not pos:
+            continue
+        try:
+            if not pos.get("close_intent"):
+                _check_protection(t, sym, pos, r, state)
+            if pos.get("close_intent"):
+                _safe_close(t, sym, pos, pos["close_intent"]["reason"], price or pos["entry"], state)
+                continue
+        except Exception as exc:
+            pos["protection_status"] = "unknown"
+            save_state(state)
+            log(f"safety watch {sym}: {exc}")
+            if pos.get("close_intent"):
+                continue
+        if not price:
             continue
         if pos.get("special"):                   # special: not trailed, but 1s-check the +target% window
             try:
@@ -753,38 +813,45 @@ def watch_positions(t, r, state):
             log(f"fast watch {sym}: {e}")
 
 
-def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
+def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME, candidate=None):
     """One decision cycle: manage the open trade, or look for a new one."""
+    if symbol not in state and not _entry_safety_ok(t, state):
+        return
+    if state.get(symbol, {}).get("close_intent"):
+        pos = state[symbol]
+        _safe_close(t, symbol, pos, pos["close_intent"]["reason"], pos["entry"], state)
+        return
     if state.get(symbol, {}).get("special"):        # special trades run their OWN lifecycle
         _manage_special(t, symbol, r, state)        # (2% hard stop + timed partial TP), not this
         return
     min_trades = r.get("min_trades_for_strategy", 20)
 
-    df = get_ohlcv(symbol, timeframe, HISTORY, closed_only=True)  # fresh data, completed candles only
+    df = _read_with_watch(t, r, state, get_ohlcv, symbol, timeframe, HISTORY,
+                          closed_only=True, market="futures")
     price = t.futures_price(symbol)
     pos = state.get(symbol)
+    if pos and pos.get("close_intent"):
+        _safe_close(t, symbol, pos, pos["close_intent"]["reason"], price, state)
+        return
 
     # If the exchange already closed us (TP/SL hit while we slept), clear state.
     live = {p["symbol"] for p in t.futures_positions()}
     if pos and symbol not in live:
         log(f"{symbol}: position already closed on exchange (TP/SL hit). Resetting.")
-        _record_close(pos, symbol, price, "closed on exchange", t)
-        t.cancel_open_orders(symbol)
-        state.pop(symbol, None)
-        save_state(state)
-        pos = None
+        _safe_close(t, symbol, pos, "closed on exchange", price, state)
+        return
 
     if pos:  # ---- manage the open trade (TRAILING stop) ----
         side = pos["side"]
         if not pos.get("stop_placed", True):          # earlier stop-order failed -> keep retrying
-            if "placed" in str(t.place_stops(symbol, side, None, pos["sl"])):
+            if t.place_stops(symbol, side, None, pos["sl"]).get("STOP_MARKET") == "placed":
                 pos["stop_placed"] = True
                 save_state(state)
                 log(f"{symbol}: re-placed the missing stop-loss on the exchange")
         strat = pos.get("strategy")
         if strat and strat in STRATEGIES:
             cur = latest_signal(STRATEGIES[strat][0], df)
-            flipped = cur != side and cur != 0
+            flipped = cur != side and (cur != 0 or r.get("normal_zero_signal_policy", "hold") == "exit")
         else:
             flipped = False               # news trade: no strategy -> exit only on trailing stop
         old_peak = pos.get("peak", pos["entry"])
@@ -812,6 +879,10 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 f"| {pos.get('strategy', 'news')}")
 
     else:  # ---- flat: look for a new trade ----
+        if not _entry_safety_ok(t, state):
+            return
+        if not _can_open_now(r) or time.time() - LAST_NORMAL_CLOSE[0] < r.get("rest_after_close_min", 5) * 60:
+            return
         if _excluded(symbol, r):                       # do-not-trade list (majors / metals / stocks)
             log(f"{symbol}: on the exclude list (major/metal/tokenized-stock) -> skip")
             return
@@ -835,13 +906,19 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 cur_adx = float(adx(df).iloc[-1])
             except Exception:
                 cur_adx = None                       # can't measure -> don't block the trade
-            if cur_adx is not None and cur_adx < min_adx:
+            if cur_adx is None or not np.isfinite(cur_adx):
+                return
+            if cur_adx < min_adx:
                 log(f"{symbol}: choppy market (ADX {cur_adx:.0f} < {min_adx}) -> skip")
                 note(f"Skipped {_coin(symbol)} - the market is choppy, not trending "
                      f"(trend strength {cur_adx:.0f}, needs {min_adx}).")
                 return
-        best = pick_best_strategy(df, min_trades, r.get("max_backtest_return_pct", 300),
-                                  exclude=_stopped_strategies(r))   # never pick a disabled ('stop') strategy
+        best = _read_with_watch(t, r, state, pick_best_strategy, df, min_trades, r.get("max_backtest_return_pct", 300),
+                                  exclude=_stopped_strategies(r), rules=r)
+        if candidate and (str(df["time"].iloc[-1]) != candidate.get("signal_bar") or not best
+                          or best["name"] != candidate["strategy"] or best["signal"] != candidate["signal"]):
+            log(f"{symbol}: ranked candidate is no longer current -> skip")
+            return
         if not best:
             log(f"{symbol}: no reliable+profitable strategy right now -> staying flat")
         else:
@@ -878,12 +955,13 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                         note(f"Skipped {_coin(symbol)} - {name} only trades when Bitcoin's 24h move is "
                              f"above {need_btc:g}% (it's {pct:+.1f}% now).")
                         return
-                if r.get("normal_trend_filter", True):    # daily-trend filter (OFF when replaced by OI gate)
+                if r.get("normal_trend_filter", False):
                     htf = _HIGHER_TF.get(timeframe, "1d")
                     try:
-                        trend = higher_tf_trend(get_ohlcv(symbol, htf, 300, closed_only=True))
+                        trend = higher_tf_trend(_read_with_watch(t, r, state, get_ohlcv, symbol, htf, HISTORY,
+                                                                closed_only=True, market="futures"))
                     except Exception:
-                        trend = sig                        # can't fetch -> don't block
+                        return                             # an enabled filter needs valid data
                     if sig != trend:
                         log(f"{symbol}: {name} {'LONG' if sig > 0 else 'SHORT'} but {htf} trend is "
                             f"{'UP' if trend > 0 else 'DOWN'} -> skip (counter-trend)")
@@ -892,7 +970,10 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                              f"{'up' if trend > 0 else 'down'}, so it would be fighting the trend.")
                         return
                 if r.get("normal_require_oi_rising", False):   # OI-rising gate (fresh money behind the move)
-                    rising = t.oi_rising(symbol, r.get("oi_gate_pct", 2.0), r.get("oi_gate_lookback_min", 45))
+                    change, source = _read_with_watch(t, r, state, coinalyze.oi_change,
+                        symbol, float(r.get("oi_gate_lookback_min", 45)) / 60, t)
+                    rising = None if change is None else change >= r.get("oi_gate_pct", 2.0)
+                    log(f"{symbol}: normal OI source={source}, change={change}")
                     if rising is None and r.get("oi_fail_closed", True):   # data unavailable -> FAIL-CLOSED
                         log(f"{symbol}: OI data unavailable after retry -> skip "
                             f"(fail-closed: no OI confirmation, no trade)")
@@ -916,8 +997,10 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 if symbol in state:            # ONE open trade per coin across ALL strategies
                     log(f"skip {symbol}: a trade is already open on this coin (one-per-coin guard)")
                     return
-                leverage = auto_leverage(df, parr,     # normal trades keep their own cap,
+                leverage = _read_with_watch(t, r, state, auto_leverage, df, parr,
                                          {**r, "max_leverage": r.get("normal_max_leverage", 1)})
+                if leverage is None:
+                    return
                 # LEVERAGE FLOOR: the exit ladder/floor are margin-based, so at 1-2x a normal trade
                 # needed a 70-76% win rate just to break even (live: 54-62%) — the two worst buckets.
                 # Clamp into [normal_leverage_min, normal_max_leverage]; set min=1 to revert.
@@ -926,19 +1009,27 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
                 leverage = max(_lmin, min(int(leverage), _lmax))
                 guards.check_order(symbol, usdt, leverage)
                 _, sl, _, slp = auto_tp_sl(df, sig, price, r, leverage)
+                _read_with_watch(t, r, state, _entry_liquidity, t, symbol, sig, usdt, leverage, r)
+                if (not _entry_safety_ok(t, state) or symbol in state or _on_cooldown(symbol, r) or not _can_open_now(r)
+                        or time.time() - LAST_NORMAL_CLOSE[0] < r.get("rest_after_close_min", 5) * 60):
+                    return
                 res = t.futures_market_order(symbol, "BUY" if sig > 0 else "SELL", usdt, leverage,
                                              split=r.get("order_chunking_enabled", True))
                 size = _filled_margin(res, usdt)               # REAL margin deployed (post-chunk fill)
                 entry = _fill_entry(res, price)                # REAL average fill (= Binance entryPrice)
                 sl = entry * (1 - slp / 100) if sig > 0 else entry * (1 + slp / 100)   # keep the stop distance off the true entry
-                stops = t.place_stops(symbol, sig, None, sl)   # hard SL only; trailing runs in the loop
-                state[symbol] = {"side": sig, "entry": entry, "sl": sl, "peak": entry,
+                state[symbol] = {"side": sig, "entry": entry, "sl": sl, "peak": entry, "qty": res.get("filled_qty"),
                                  "trail_pct": slp, "strategy": name, "timeframe": timeframe,
                                  "leverage": leverage, "size": size, "open_time": time.strftime("%Y-%m-%d %H:%M"),
                                  "open_epoch": time.time(),
                                  "expected_return": round(ret, 1), "confirmations": conf,
-                                 "stop_placed": "placed" in str(stops)}
+                                 "stop_placed": False}
                 save_state(state)
+                stops = t.place_stops(symbol, sig, None, sl)
+                state[symbol]["stop_placed"] = stops.get("STOP_MARKET") == "placed"
+                save_state(state)
+                RECENT_OPENS.append(time.time())
+                _save_reentry()
                 cap_note = f" (intended {usdt})" if abs(size - usdt) > 0.01 else ""
                 _ladder_on = r.get("normal_exit_mode", "trail") == "ladder"
                 _lad = r.get("normal_stop_ladder", [[25, 0], [50, 25], [75, 50]])
@@ -962,23 +1053,32 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME):
 
 def _open_news_trade(t, symbol, direction, usdt, r, state, headline):
     """Open a trade purely on a news signal (no strategy). Uses its own extra slot."""
+    if not r.get("news_enabled", False) or not _can_open_now(r) or symbol in state or not _entry_safety_ok(t, state):
+        return False
     try:
         leverage = min(r.get("news_leverage", 2), r.get("max_leverage", 5))
         guards.check_order(symbol, usdt, leverage)
         price = t.futures_price(symbol)
         sl_pct = r.get("news_stop_loss_pct", 3.0)
+        _read_with_watch(t, r, state, _entry_liquidity, t, symbol, direction, usdt, leverage, r)
+        if not _entry_safety_ok(t, state) or symbol in state or not _can_open_now(r):
+            return False
         res = t.futures_market_order(symbol, "BUY" if direction > 0 else "SELL", usdt, leverage,
                                      split=r.get("order_chunking_enabled", True))
         size = _filled_margin(res, usdt)                            # REAL margin deployed (post-chunk fill)
         entry = _fill_entry(res, price)                            # REAL average fill (= Binance entryPrice)
         sl = entry * (1 - sl_pct / 100) if direction > 0 else entry * (1 + sl_pct / 100)
-        stops = t.place_stops(symbol, direction, None, sl)
-        state[symbol] = {"side": direction, "entry": entry, "sl": sl, "peak": entry,
+        state[symbol] = {"side": direction, "entry": entry, "sl": sl, "peak": entry, "qty": res.get("filled_qty"),
                          "trail_pct": sl_pct, "news": True, "headline": headline,
                          "leverage": leverage, "size": size, "timeframe": "4h",
-                         "open_time": time.strftime("%Y-%m-%d %H:%M"),
-                         "stop_placed": "placed" in str(stops)}
+                         "open_time": time.strftime("%Y-%m-%d %H:%M"), "open_epoch": time.time(),
+                         "stop_placed": False}
         save_state(state)
+        stops = t.place_stops(symbol, direction, None, sl)
+        state[symbol]["stop_placed"] = stops.get("STOP_MARKET") == "placed"
+        save_state(state)
+        RECENT_OPENS.append(time.time())
+        _save_reentry()
         log(f"NEWS TRADE {symbol} {'LONG' if direction > 0 else 'SHORT'} {size}USDT {leverage}x | {headline}")
         note(f"Opened a NEWS trade: {'LONG' if direction > 0 else 'SHORT'} on {_coin(symbol)} at "
              f"{entry:.6g}, triggered by the headline: \"{headline}\". Stop-loss at {sl:.6g}.")
@@ -1063,7 +1163,7 @@ def _record_partial(pos, symbol, exit_price, fraction, reason):
         return booked                                          # caller records it so the final row can subtract it
     except Exception as e:
         log(f"partial record failed ({symbol}): {e}")
-        return 0.0
+        raise
 
 
 def _special_candidates(r, seen, state):
@@ -1080,8 +1180,10 @@ def _special_candidates(r, seen, state):
     # 1) news-driven (a higher sentiment bar than the single news slot uses)
     try:
         from news import get_news_signals
-        for ns in get_news_signals(max_age_min=r.get("special_news_max_age_min", 60),
-                                   min_sentiment=r.get("special_news_min_sentiment", 2)):
+        news_signals = (get_news_signals(max_age_min=r.get("special_news_max_age_min", 60),
+                                       min_sentiment=r.get("special_news_min_sentiment", 2))
+                        if r.get("special_news_enabled", r.get("news_enabled", False)) else [])
+        for ns in news_signals:
             if ns["id"] in seen or ns["symbol"] in picked:
                 continue
             seen.add(ns["id"]); picked.add(ns["symbol"])
@@ -1098,7 +1200,7 @@ def _special_candidates(r, seen, state):
             if sym in picked or sym in state:
                 continue
             try:
-                df = get_ohlcv(sym, "1h", 30, closed_only=True)
+                df = get_ohlcv(sym, "1h", 30, closed_only=True, market="futures")
             except Exception:
                 continue
             if df is None or len(df) < 6:
@@ -1133,7 +1235,7 @@ def _special_leverage(symbol, r):
     lo = int(r.get("special_leverage_min", 5))
     hi = int(r.get("special_leverage_max", 10))
     try:
-        df = get_ohlcv(symbol, "1h", 48, closed_only=True)
+        df = get_ohlcv(symbol, "1h", 48, closed_only=True, market="futures")
         vol = float(df["close"].pct_change().tail(24).std() * 100)   # % hourly volatility
     except Exception:
         return lo
@@ -1151,11 +1253,13 @@ def _open_special_trade(t, symbol, direction, usdt, r, state, reason, gainer=Fal
     """Opens a special OR a gainer trade. A gainer is marked special=True too, so it reuses the
     whole special lifecycle (ladder stop, hard floor, fast watcher, max-hold) unchanged — the only
     difference is the extra 50%-at-first-rung partial TP handled in _special_manage_stop."""
+    if not _entry_safety_ok(t, state) or not _can_open_now(r) or _coin_banned(symbol, r) or _on_cooldown(symbol, r):
+        return False
     if symbol in state:                          # ONE open trade per coin across ALL strategies
         log(f"skip {symbol}: a trade is already open on this coin (one-per-coin guard)")
         return False
     try:
-        lev = _special_leverage(symbol, r)                           # auto 5-10x by coin volatility
+        lev = _read_with_watch(t, r, state, _special_leverage, symbol, r)
         guards.check_order(symbol, usdt, lev)
         price = t.futures_price(symbol)
         # MARGIN-based: stop = hard floor % of margin, target = +100% of margin, at ANY leverage.
@@ -1165,21 +1269,22 @@ def _open_special_trade(t, symbol, direction, usdt, r, state, reason, gainer=Fal
         tgt_margin = r.get("special_target_margin_pct", 100.0)
         sl_pct = stop_margin / lev                                  # price move for a -20% margin loss
         tgt_pct = tgt_margin / lev                                  # price move for a +100% margin gain (full close)
+        _read_with_watch(t, r, state, _entry_liquidity, t, symbol, direction, usdt, lev, r)
+        if not _entry_safety_ok(t, state) or symbol in state or not _can_open_now(r) or _on_cooldown(symbol, r):
+            return False
         res = t.futures_market_order(symbol, "BUY" if direction > 0 else "SELL", usdt, lev,
                                      split=r.get("order_chunking_enabled", True))
         size = _filled_margin(res, usdt)                           # REAL margin deployed (post-chunk fill)
         entry = _fill_entry(res, price)                            # REAL average fill (= Binance entryPrice)
         # stop is measured off the ACTUAL average entry, so -20% margin is exactly -20% of margin
         sl = entry * (1 - sl_pct / 100) if direction > 0 else entry * (1 + sl_pct / 100)
-        t.cancel_open_orders(symbol)                                # clear any leftover order -> avoids -4130
-        stops = t.place_stops(symbol, direction, None, sl)          # hard stop = -20% of margin, on the exchange
-        state[symbol] = {"side": direction, "entry": entry, "sl": sl, "peak": entry,
+        state[symbol] = {"side": direction, "entry": entry, "sl": sl, "peak": entry, "qty": res.get("filled_qty"),
                          "special": True, "leverage": lev, "size": size, "timeframe": "1h",
                          "target_pct": tgt_pct, "target_margin": tgt_margin,
                          "peak_margin": 0.0, "rung": 0,
                          "open_epoch": time.time(), "open_time": time.strftime("%Y-%m-%d %H:%M"),
                          "reason": reason[:160],
-                         "stop_placed": "placed" in str(stops)}
+                         "stop_placed": False}
         if gainer:                                      # gainer-only: bank half at the first rung
             state[symbol].update({
                 "gainer": True,
@@ -1189,6 +1294,11 @@ def _open_special_trade(t, symbol, direction, usdt, r, state, reason, gainer=Fal
                 "size_original": size,
             })
         save_state(state)
+        stops = t.place_stops(symbol, direction, None, sl)
+        state[symbol]["stop_placed"] = stops.get("STOP_MARKET") == "placed"
+        save_state(state)
+        RECENT_OPENS.append(time.time())
+        _save_reentry()
         ladder = r.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50]])   # build the text FROM config
         ladder_txt = ", ".join(f"{tr:g}->{'BE' if sl == 0 else format(sl, 'g')}" for tr, sl in ladder)
         ladder_note = ", ".join(f"+{tr:g}%->{'break-even' if sl == 0 else f'+{sl:g}%'}" for tr, sl in ladder)
@@ -1228,8 +1338,8 @@ def _do_special_trades(t, r, state, cap_now, seen, total_cap):
         seen.clear()
     min_usdt = r.get("min_trade_usdt", 5.0)
     tradable = t.tradable_symbols()              # only coins the CURRENT exchange lists (testnet now, live later)
-    cands = _special_candidates(r, seen, state)
-    coinalyze.prime([c["symbol"] for c in cands],   # one batched OI request for all special candidates
+    cands = _read_with_watch(t, r, state, _special_candidates, r, seen, state)
+    _read_with_watch(t, r, state, coinalyze.prime, [c["symbol"] for c in cands],
                     r.get("special_oi_lookback_hours", 4))
     for c in cands:
         if free <= 0:
@@ -1242,11 +1352,10 @@ def _do_special_trades(t, r, state, cap_now, seen, total_cap):
         if tradable and c["symbol"] not in tradable:   # not listed on this exchange -> would -1121; skip
             continue
         if r.get("special_require_oi_rising", False):   # OI gate — fresh money must back the move
-            # 4h CROSS-EXCHANGE OI (validated): Coinalyze -> Binance fallback -> None (fail-closed).
-            # NOTE: replaces the old 45m Binance oi_rising gate (45m/1h did NOT work for specials).
+            # Preserve the special lookback while preferring Coinalyze.
             hrs = float(r.get("special_oi_lookback_hours", 4))
             need = float(r.get("special_oi_pct", 2.0))
-            chg, src = coinalyze.oi_change(c["symbol"], hrs, t)
+            chg, src = _read_with_watch(t, r, state, coinalyze.oi_change, c["symbol"], hrs, t)
             if chg is None:                             # both Coinalyze AND Binance failed
                 if r.get("special_oi_fail_closed", r.get("oi_fail_closed", True)):
                     log(f"special skip {c['symbol']}: OI unavailable (Coinalyze+Binance both failed) -> fail-closed")
@@ -1294,6 +1403,8 @@ def _special_manage_stop(t, symbol, pos, price, r, state):
     The stop is ENFORCED IN-LOOP — the bot closes the trade itself the moment price crosses the rung.
     This is the fix for the old bug: a cancel/replace of an exchange order could silently fail and
     leave the position unprotected. Each new rung is ALSO pushed to the exchange as an offline backstop."""
+    if pos.get("close_intent"):
+        return _safe_close(t, symbol, pos, pos["close_intent"]["reason"], price, state)
     lev = pos.get("leverage", 1)
     move = (price / pos["entry"] - 1) * 100 * pos["side"]            # price move in our favour (%)
     margin = move * lev                                              # profit ON MARGIN (%)
@@ -1306,18 +1417,29 @@ def _special_manage_stop(t, symbol, pos, price, r, state):
     # 1a) GAINER-ONLY partial TP: bank half the position at the FIRST ladder rung. Validated as
     #     expectancy-neutral but ~20% less volatile, so it compounds better and roughly doubles the
     #     win rate (round-trips that used to end at break-even now end positive). Specials skip this.
-    if pos.get("gainer") and not pos.get("partial_done") and margin >= float(pos.get("partial_at", 25.0)):
+    if (pos.get("gainer") and not pos.get("partial_done") and not pos.get("execution_uncertain")
+            and margin >= float(pos.get("partial_at", 25.0))):
         frac = float(pos.get("partial_frac", 0.5))
         try:
+            if pos.get("partial_remaining") is not None and pos.get("qty"):
+                frac = min(1.0, pos["partial_remaining"] / pos["qty"])
             res = t.partial_close(symbol, frac)
-            booked = _record_partial(pos, symbol, price, frac, "gainer-first-rung")   # log BEFORE size shrinks
-            pos["partial_done"] = True
+            filled = float(res.get("partial_closed_qty", 0))
+            if filled <= 0:
+                raise ValueError("No partial fill confirmed")
+            frac = float(res["fraction_filled"])
+            booked = _record_partial(pos, symbol, float(res["avg_price"]), frac, "gainer-first-rung")
+            pos["partial_done"] = filled >= float(res["intended_qty"]) - 1e-10
+            pos["partial_remaining"] = max(0.0, float(res["intended_qty"]) - filled)
+            pos["qty"] = float(res["remaining_qty"])
             pos["realized_booked"] = round(float(pos.get("realized_booked", 0.0) or 0.0)
                                            + float(booked or 0.0), 2)   # so the final row subtracts it (no double-count)
             pos["size"] = pos.get("size", 0) * (1 - frac)     # only the remainder is still at risk
             save_state(state)
             log(f"GAINER {symbol}: +{margin:.0f}% margin -> banked {frac*100:.0f}% of the position ({res})")
         except Exception as e:
+            pos["execution_uncertain"] = True
+            save_state(state)
             log(f"GAINER {symbol}: partial close failed ({e}) — will retry next cycle")
     # 1) full take-profit at +100% of margin
     if margin >= target_margin:
@@ -1396,11 +1518,7 @@ def _manage_special(t, symbol, r, state):
     # exchange may have closed us (-20% stop / breakeven stop filled, or a manual close)
     live = {p["symbol"] for p in t.futures_positions()}
     if symbol not in live:
-        _record_close(pos, symbol, price, "closed on exchange", t)
-        t.cancel_open_orders(symbol)
-        state.pop(symbol, None)
-        save_state(state)
-        log(f"SPECIAL CLOSE {symbol} @ {price:.6g} (stop filled / closed by hand)")
+        _safe_close(t, symbol, pos, "closed on exchange", price, state)
         return
 
     move = (price / entry - 1) * 100 * side           # price move in our favour (%)
@@ -1465,6 +1583,8 @@ def _reconcile_positions(t, state, r):
         pos = state.get(sym)
         if not pos:
             continue
+        if pos.get("close_intent"):
+            continue  # Partial emergency fills must not be mistaken for a new desync.
         try:
             amt, real_entry = t._position_amt_entry(sym)
         except Exception:
@@ -1473,7 +1593,12 @@ def _reconcile_positions(t, state, r):
             continue                                       # flat-while-tracked handled by step()/manage
         tracked = pos.get("side", 1)
         if (amt > 0) == (tracked > 0):
-            continue                                       # sides agree -> fine (size diffs are ok)
+            expected = pos.get("qty")
+            if expected is None or np.isclose(abs(amt), expected, rtol=1e-8, atol=1e-10):
+                pos["qty"] = abs(amt)
+                pos.pop("execution_uncertain", None)
+                save_state(state)
+                continue
         # ---- HARD SIDE MISMATCH: the bot's memory is wrong. Trust the exchange. ----
         real_side = 1 if amt > 0 else -1
         log(f"RECONCILE {sym}: state says {'LONG' if tracked > 0 else 'SHORT'} but exchange holds "
@@ -1482,10 +1607,6 @@ def _reconcile_positions(t, state, r):
              f"didn't match the exchange ({'long' if real_side > 0 else 'short'}). Closing the REAL "
              f"position on the exchange and clearing the stale record.")
         try:
-            t.cancel_open_orders(sym)
-        except Exception as e:
-            log(f"reconcile {sym}: cancel orders failed: {e}")
-        try:
             flat, detail = t.reconcile_flatten(sym)
         except Exception as e:
             flat, detail = False, f"flatten raised: {e}"
@@ -1493,6 +1614,11 @@ def _reconcile_positions(t, state, r):
         if not flat:
             note(f"{_coin(sym)}: could not flatten the desynced position yet ({detail}) - will retry next cycle.")
             continue
+        t.cancel_open_orders(sym)
+        LAST_CLOSE[sym] = (time.time(), pos.get("timeframe", "4h"), False)
+        if not pos.get("special") and not pos.get("news"):
+            LAST_NORMAL_CLOSE[0] = time.time()
+        _save_reentry()
         # honest close row built from EXCHANGE truth (the tracked side/entry were wrong)
         try:
             mark = t.futures_price(sym)
@@ -1506,6 +1632,12 @@ def _reconcile_positions(t, state, r):
         except Exception:
             pass
         lev = pos.get("leverage", 1) or 1
+        if realized != "":
+            LAST_CLOSE[sym] = (time.time(), pos.get("timeframe", "4h"), realized >= 0)
+            if realized < 0:
+                _record_loss(sym)
+            _save_reentry()
+            realized = round(realized - float(pos.get("realized_booked", 0) or 0), 2)
         margin = round(abs(amt) * real_entry / lev, 2)
         try:
             from history import record
@@ -1679,7 +1811,7 @@ def run_auto(capital, max_coins=None):
                 log(f"resting {left}s after the last trade close before scanning for a new normal trade")
             elif slots > 0:
                 log(f"Scanning for the best setups… ({slots} normal slot(s) free)")
-                picks = scan_and_rank(coins, min_trades=r.get("min_trades_for_strategy", 20),
+                picks = _read_with_watch(t, r, state, scan_and_rank, coins, min_trades=r.get("min_trades_for_strategy", 20),
                                       coin_limit=r.get("scan_coin_limit", 120),
                                       max_return=r.get("max_backtest_return_pct", 300),
                                       spike_low=r.get("volume_spike_low", 1.5),
@@ -1687,7 +1819,7 @@ def run_auto(capital, max_coins=None):
                                       spike_boost=r.get("volume_spike_boost", 1.5),
                                       spike_exclude=r.get("volume_spike_exclude"),
                                       min_adx=r.get("min_adx", 0),
-                                      exclude_strategies=_stopped_strategies(r))   # 'stop' strategies: not scanned
+                                      exclude_strategies=_stopped_strategies(r), rules=r)
                 save_recommendations(picks)          # publish live suggestions for the dashboard
                 _tradable = t.tradable_symbols()      # coins the CURRENT exchange lists (testnet now, live later)
                 for pick in picks:
@@ -1708,13 +1840,12 @@ def run_auto(capital, max_coins=None):
                         log(f"normal slots: only {usdt:.2f} USDT free (< {min_usdt} min) -> wallet full, waiting")
                         break
                     try:
-                        step(t, pick["symbol"], usdt, r, state, pick["timeframe"])
+                        step(t, pick["symbol"], usdt, r, state, pick["timeframe"], candidate=pick)
                     except Exception as e:
                         log(f"open {pick['symbol']} skipped: {e}")
                         continue
                     if pick["symbol"] in state:
                         slots -= 1
-                        RECENT_OPENS.append(time.time())
             # 4) NEWS trades — DISABLED (news_enabled=false). Kept for completeness only.
             if r.get("news_enabled", False):
                 _do_news_trades(t, r, state, nominal, seen_news, total_cap)
@@ -1752,7 +1883,10 @@ def run_bot(symbol, usdt, timeframe=TIMEFRAME):
             log(f"BLOCKED by safety rule: {e}")
         except Exception as e:
             log(f"error (will retry): {e}")
-        time.sleep(interval)
+        until = time.monotonic() + interval
+        while time.monotonic() < until:
+            watch_positions(t, r, state)
+            time.sleep(min(1.0, max(0.0, until - time.monotonic())))
 
 
 if __name__ == "__main__":

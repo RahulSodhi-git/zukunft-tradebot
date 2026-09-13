@@ -1,158 +1,121 @@
+"""Coinalyze-first OI for Binance perpetuals, with direct Binance fallback.
+
+This is a provider fallback, not a cross-exchange aggregate. Changes use
+timestamp-aligned closed five-minute samples at the requested lookback.
 """
-Cross-exchange OPEN-INTEREST gate (Coinalyze), with a strict fallback chain.
-
-WHY: backtests showed cross-exchange OI (aggregated across venues) confirms "fresh money"
-behind a move far better than Binance-local OI, for BOTH the gainer and special entries
-(validated at a 4-hour lookback; 1h/45m lookbacks do NOT work). This module is the single
-source of the OI reading used by those gates.
-
-FALLBACK ORDER (STRICT — do not reorder):
-    1) Coinalyze cross-exchange OI      (preferred)
-    2) Binance OI  (trader.oi_change_pct)   (only if Coinalyze errors / has no market)
-    3) None  ->  the caller FAILS CLOSED (no trade)
-
-FREE-TIER FRIENDLY & SELF-CONTAINED (no dependency on recorder.py, which may be removed):
-  * batches a cycle's candidate symbols into ONE request (prime())
-  * caches the computed OI-change per coin per 15-minute bar (no repeat calls within a bar)
-  * builds its own Binance->Coinalyze symbol map from /future-markets (cached 1h)
-  * honours Retry-After on 429; its own requests.Session; reads COINALYZE_KEY from .env
-
-Public API:
-  prime(symbols, hours=4)          -> pre-warm the cache for a batch of candidates (1 request)
-  oi_change(symbol, hours, trader) -> (pct_change: float|None, source: "coinalyze"|"binance"|"none")
-"""
+import math
 import os
+import threading
 import time
+from collections import deque
+
 import requests
 
-from . import settings  # noqa: F401  (importing loads .env so COINALYZE_KEY is available)
+from . import settings  # loads the existing environment
 
 CB = "https://api.coinalyze.net/v1"
 _SESS = requests.Session()
-CACHE_MS = 15 * 60 * 1000          # cache OI per coin per 15-minute bar (the gainer cadence)
-_SYMBATCH = 20                     # symbols per Coinalyze request (candidates are few; 1 req typical)
-
-_MAP = {"m": {}, "ts": 0.0}        # Binance symbol -> Coinalyze symbol, cached 1h
-_OI = {}                           # (binance_symbol, bar_start_ms) -> pct_change(float) | None(=CZ n/a)
-
-
-def _key():
-    return os.getenv("COINALYZE_KEY", "")
+_MAP = {"m": {}, "ts": 0.0}
+_OI = {}
+_LOCK = threading.RLock()
+_CALLS = deque()
+_BLOCKED_UNTIL = 0.0
 
 
-def _bar():
-    return (int(time.time() * 1000) // CACHE_MS) * CACHE_MS
-
-
-def _gc(bar):
-    """Drop cache entries from previous bars (keeps the dict small; no unbounded growth)."""
-    if _OI and next(iter(_OI))[1] != bar:
-        for k in [k for k in _OI if k[1] != bar]:
-            _OI.pop(k, None)
-
-
-def _symmap(ttl=3600):
-    """Authoritative Binance->Coinalyze map from /future-markets (exchange 'A' = Binance).
-    e.g. UNIUSDT -> UNIUSDT_PERP.A. Cached ~1h. Empty on failure -> callers use Binance fallback."""
+def _request(endpoint, params, credits=1):
+    global _BLOCKED_UNTIL
+    key = os.getenv("COINALYZE_KEY", "")
     now = time.time()
-    if _MAP["m"] and now - _MAP["ts"] < ttl:
-        return _MAP["m"]
-    try:
-        mk = _SESS.get(CB + "/future-markets", params={"api_key": _key()}, timeout=20).json()
-        m = {x["symbol_on_exchange"]: x["symbol"] for x in mk
-             if x.get("exchange") == "A" and x.get("is_perpetual")
-             and x.get("quote_asset") == "USDT"}
-        if m:                                   # only replace on a real result; keep last-known otherwise
-            _MAP["m"], _MAP["ts"] = m, now
-    except Exception:
-        pass
-    return _MAP["m"]
-
-
-def _pct_change(hist, bars_back):
-    """OI % change over `bars_back` 4h-bars, from a Coinalyze history list [{t,o,h,l,c}, ...]."""
-    if not hist or len(hist) < bars_back + 1:
+    while _CALLS and now - _CALLS[0] >= 60:
+        _CALLS.popleft()
+    if not key or now < _BLOCKED_UNTIL or len(_CALLS) + credits > 40:
         return None
+    _CALLS.extend([now] * credits)
     try:
-        now = float(hist[-1]["c"]); then = float(hist[-1 - bars_back]["c"])
-    except (KeyError, ValueError, TypeError):
-        return None
-    return (now / then - 1) * 100 if then > 0 else None
-
-
-def _fetch_hist(cz_syms, frm, to):
-    """One Coinalyze 4h open-interest-history request for a batch; 429-aware (one retry)."""
-    for attempt in range(2):
-        try:
-            r = _SESS.get(CB + "/open-interest-history",
-                          params={"api_key": _key(), "symbols": ",".join(cz_syms),
-                                  "interval": "4hour", "from": frm, "to": to}, timeout=20)
-            if r.status_code == 429:
-                if attempt == 0:
-                    time.sleep(min(int(r.headers.get("Retry-After", "5")) + 1, 15))
-                    continue
-                return None
-            j = r.json()
-            return j if isinstance(j, list) else None
-        except Exception:
-            if attempt == 0:
-                time.sleep(1.0)
-                continue
+        response = _SESS.get(CB + endpoint, headers={"api_key": key}, params=params, timeout=10)
+        if response.status_code == 429:
+            _BLOCKED_UNTIL = now + max(60, int(response.headers.get("Retry-After", 60)))
             return None
-    return None
+        response.raise_for_status()
+        result = response.json()
+        return result if isinstance(result, list) else None
+    except (requests.RequestException, ValueError, TypeError):
+        return None
+
+
+def _symmap():
+    now = time.time()
+    if now - _MAP["ts"] < 3600 and _MAP["m"]:
+        return _MAP["m"]
+    markets = _request("/future-markets", {})
+    if markets is not None:
+        _MAP.update(m={x["symbol_on_exchange"]: x["symbol"] for x in markets
+                       if isinstance(x, dict) and x.get("symbol_on_exchange") and x.get("symbol")
+                       and x.get("exchange") == "A" and x.get("is_perpetual")
+                       and x.get("quote_asset") == "USDT"}, ts=now)
+    return _MAP["m"] if now - _MAP["ts"] < 3600 else {}
+
+
+def _pct_change(history, minutes, end):
+    """end is the opening timestamp of the most recent fully closed 5m bar."""
+    start = end - minutes * 60
+    try:
+        samples = {int(x["t"]): float(x["c"]) for x in history}
+        if any(t not in samples or not math.isfinite(samples[t]) or samples[t] <= 0
+               for t in range(start, end + 1, 300)):
+            return None
+        return (samples[end] / samples[start] - 1) * 100
+    except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError):
+        return None
 
 
 def prime(symbols, hours=4):
-    """Pre-warm the OI cache for a batch of candidate symbols in as few requests as possible.
-    After this, oi_change() reads the cache instead of making per-symbol calls. Every requested
-    symbol gets a cache entry for this bar (a float, or None = Coinalyze has no usable data ->
-    the caller will fall back to Binance)."""
-    bar = _bar(); _gc(bar)
-    todo = [s for s in dict.fromkeys(symbols) if (s, bar) not in _OI]   # de-dup, skip already-cached
-    if not todo:
-        return
-    m = _symmap()
-    bars_back = max(1, round(float(hours) / 4))          # 4h lookback = 1 bar at 4h sampling
-    cz2b, czlist = {}, []
-    for b in todo:
-        cz = m.get(b)
-        if cz:
-            cz2b[cz] = b; czlist.append(cz)
-        else:
-            _OI[(b, bar)] = None                         # not on Coinalyze -> mark; Binance fallback
-    frm = int(time.time()) - (bars_back + 3) * 4 * 3600
-    to = int(time.time())
-    for i in range(0, len(czlist), _SYMBATCH):
-        batch = czlist[i:i + _SYMBATCH]
-        data = _fetch_hist(batch, frm, to)
-        got = set()
-        if isinstance(data, list):
-            for d in data:
-                b = cz2b.get(d.get("symbol"))
-                if b is not None:
-                    _OI[(b, bar)] = _pct_change(d.get("history") or [], bars_back)
-                    got.add(b)
-        for cz in batch:                                 # anything not returned -> mark None (fallback)
-            b = cz2b[cz]
-            if b not in got:
-                _OI[(b, bar)] = None
+    minutes = round(float(hours) * 60)
+    if minutes <= 0 or minutes % 5:
+        raise ValueError("OI lookback must be a positive multiple of five minutes")
+    end = int(time.time()) // 300 * 300 - 300
+    with _LOCK:
+        for key in list(_OI):
+            if key[2] != end:
+                _OI.pop(key, None)
+        todo = [s.upper() for s in dict.fromkeys(symbols) if (s.upper(), minutes, end) not in _OI]
+        mapping = _symmap() if todo else {}
+        for symbol in todo:
+            _OI[(symbol, minutes, end)] = None
+        reverse = {mapping[s]: s for s in todo if s in mapping}
+        names = list(reverse)
+        for i in range(0, len(names), 20):
+            batch = names[i:i + 20]
+            result = _request("/open-interest-history", {
+                "symbols": ",".join(batch), "interval": "5min",
+                "from": end - minutes * 60, "to": end + 299,
+            }, credits=len(batch))
+            for row in result or []:
+                if not isinstance(row, dict):
+                    continue
+                symbol = reverse.get(row.get("symbol"))
+                if symbol:
+                    _OI[(symbol, minutes, end)] = _pct_change(row.get("history", []), minutes, end)
 
 
 def oi_change(symbol, hours=4, trader=None):
-    """OI % change over the last `hours` hours. Returns (pct, source).
-    Source priority: 'coinalyze' -> 'binance' -> 'none'. 'none' (pct=None) means BOTH failed
-    and the caller must FAIL CLOSED (skip the trade)."""
-    bar = _bar()
-    if (symbol, bar) not in _OI:                         # not primed -> fetch just this one
+    minutes = round(float(hours) * 60)
+    end = int(time.time()) // 300 * 300 - 300
+    try:
         prime([symbol], hours)
-    v = _OI.get((symbol, bar))
-    if v is not None:
-        return v, "coinalyze"
-    if trader is not None:                               # 2) Binance fallback
+    except (requests.RequestException, KeyError, TypeError, ValueError, OverflowError):
+        # A malformed provider response must not bypass the fallback.
+        with _LOCK:
+            _OI.pop((symbol.upper(), minutes, end), None)
+    with _LOCK:
+        value = _OI.get((symbol.upper(), minutes, end))
+    if value is not None:
+        return value, "coinalyze"
+    if trader is not None:
         try:
-            b = trader.oi_change_pct(symbol, hours)
-            if b is not None:
-                return b, "binance"
+            value = trader.oi_change_pct(symbol, hours)
+            if value is not None and math.isfinite(value):
+                return value, "binance"
         except Exception:
             pass
-    return None, "none"                                  # 3) fail-closed
+    return None, "none"

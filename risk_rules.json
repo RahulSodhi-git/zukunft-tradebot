@@ -103,7 +103,8 @@
   "gainer_btc24_min_pct": 0.0,
   "special_btc24_filter": true,
   "special_btc24_min_pct": 1.0,
-  "btc24_fail_closed": false,
+  "btc24_fail_closed": true,
+  "normal_zero_signal_policy": "hold",
   "btc24_cache_seconds": 300,
 
   "_special_long_only_note": "Specials are LONG-ONLY: short specials lost money in every analysis (live trade history AND a 60-day out-of-sample backtest: shorts -5% to -8% per trade vs longs ~breakeven-to-positive). The volume-spike 'short' direction is dropped. Set false to re-enable shorts.",
@@ -142,6 +143,10 @@
   "trail_tighten_at_pct": 5.0,
   "trail_pct_tight": 1.2,
 
+  "stop_status_poll_seconds": 3,
+  "stop_unknown_timeout_seconds": 15,
+  "entry_max_spread_pct": 0.5,
+  "entry_max_estimated_slippage_pct": 0.5,
   "failsafe_max_stop_loss_pct": 3.0,
   "failsafe_max_take_profit_pct": 10.0
 }

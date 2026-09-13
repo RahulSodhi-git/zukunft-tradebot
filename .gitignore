@@ -31,6 +31,8 @@ deploy_compile.err
 special_tp_lock.json
 gainer_prev_top.json
 reentry_state.json
+pending_entries_*.json
+*.json.tmp
 close_requests.json
 account_status.json
 *_backup_*

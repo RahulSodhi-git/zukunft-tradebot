@@ -17,7 +17,8 @@ def _hold(sig, index):
 
 # ===================== BASIC =====================
 def sma_cross(df, fast=50, slow=200):
-    return np.where(sma(df["close"], fast) > sma(df["close"], slow), 1, -1)
+    quick, trend = sma(df["close"], fast), sma(df["close"], slow)
+    return np.where(trend.isna() | quick.isna(), 0, np.where(quick > trend, 1, -1))
 
 
 def ema_cross(df, fast=20, slow=50):

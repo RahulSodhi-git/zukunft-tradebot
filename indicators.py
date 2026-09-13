@@ -76,7 +76,7 @@ def williams_r(df, period=14):
 def cci(df, period=20):
     tp = (df["high"] + df["low"] + df["close"]) / 3
     ma = tp.rolling(period).mean()
-    md = (tp - ma).abs().rolling(period).mean()
+    md = tp.rolling(period).apply(lambda values: np.abs(values - values.mean()).mean(), raw=True)
     return (tp - ma) / (0.015 * md)
 
 

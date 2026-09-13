@@ -1,6 +1,9 @@
 """Binance wrapper for spot + futures (testnet or live). One safe place that talks to Binance."""
 import math
 import time
+import json
+import os
+import uuid
 from decimal import Decimal
 
 import requests
@@ -9,7 +12,38 @@ from binance.client import Client
 from . import settings
 
 
+class PositionUnknown(RuntimeError):
+    """The exchange has not provided an authoritative position snapshot."""
+
+
 class BinanceTrader:
+    def _pending_entries(self, update=None):
+        path = "pending_entries_" + ("testnet" if self.testnet else "live") + ".json"
+        if update is None:
+            if not os.path.exists(path):
+                return {}
+            with open(path) as handle:
+                value = json.load(handle)
+            if not isinstance(value, dict):
+                raise PositionUnknown("Malformed pending-entry journal")
+            return value
+        with open(path + ".tmp", "w") as handle:
+            json.dump(update, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(path + ".tmp", path)
+
+    def _settled_order(self, symbol, client_id):
+        for _ in range(12):
+            try:
+                order = self.fut.futures_get_order(symbol=symbol, origClientOrderId=client_id)
+                if order.get("status") in {"FILLED", "CANCELED", "EXPIRED", "EXPIRED_IN_MATCH", "REJECTED"}:
+                    return order
+            except Exception:
+                pass
+            time.sleep(0.5)
+        raise PositionUnknown(f"{symbol}: order {client_id} has no verified terminal status")
+
     def __init__(self, testnet=None):
         # testnet=None -> follow the ACTIVE account (dashboard toggle / .env default). Pass True/False to
         # force a specific account (the bot does this on a live switch). Keys are picked to match.
@@ -21,8 +55,8 @@ class BinanceTrader:
                                + ("DEMO/testnet" if self.testnet else "LIVE")
                                + " account. Fill in the matching keys in your .env file.")
         # Separate clients so spot & futures keys can differ (split testnets).
-        self.spot = Client(sk, ss, testnet=self.testnet)
-        self.fut = Client(fk, fs, testnet=self.testnet)
+        self.spot = Client(sk, ss, testnet=self.testnet, requests_params={"timeout": 10})
+        self.fut = Client(fk, fs, testnet=self.testnet, requests_params={"timeout": 10})
         self._sync_time()          # align to Binance clock -> avoids APIError(-1021) on drift
 
     def _sync_time(self):
@@ -49,9 +83,21 @@ class BinanceTrader:
                 for b in self.fut.futures_account_balance() if float(b["balance"]) > 0}
 
     def futures_positions(self):
-        return [{"symbol": p["symbol"], "amount": float(p["positionAmt"]),
-                 "entry": float(p["entryPrice"]), "pnl": float(p["unRealizedProfit"])}
-                for p in self.fut.futures_position_information() if float(p["positionAmt"]) != 0]
+        rows = self.fut.futures_position_information()
+        if not isinstance(rows, list):
+            raise PositionUnknown("Malformed account positions")
+        positions = []
+        for row in rows:
+            amount = float(row["positionAmt"])
+            if not math.isfinite(amount) or row.get("positionSide", "BOTH") != "BOTH":
+                raise PositionUnknown("Invalid or hedge-mode position")
+            if amount:
+                entry = float(row["entryPrice"])
+                if not math.isfinite(entry) or entry <= 0:
+                    raise PositionUnknown("Invalid position entry")
+                positions.append({"symbol": row["symbol"], "amount": amount,
+                                  "entry": entry, "pnl": float(row["unRealizedProfit"])})
+        return positions
 
     def tradable_symbols(self):
         """Symbols that exist and are TRADING on the exchange THIS client is connected to (testnet now,
@@ -106,8 +152,9 @@ class BinanceTrader:
         never the whole wallet, as cross margin could. Harmless if already isolated (Binance -4046)."""
         try:
             self.fut.futures_change_margin_type(symbol=symbol.upper(), marginType="ISOLATED")
-        except Exception:
-            pass
+        except Exception as exc:
+            if getattr(exc, "code", None) != -4046:
+                raise
 
     def futures_market_order(self, symbol, side, usdt_amount, leverage=1, split=True):
         """Open a MARKET position for a (usdt_amount margin x leverage) notional.
@@ -123,6 +170,15 @@ class BinanceTrader:
         if self.dry_run:
             return {"dry_run": True,
                     "would": f"FUTURES {side} {usdt_amount} USDT of {sym} at {leverage}x"}
+        pending = self._pending_entries()
+        if sym in pending:
+            for client_id in pending[sym]:
+                self._settled_order(sym, client_id)
+            pending.pop(sym)
+            self._pending_entries(pending)
+        base_amt, _ = self._position_amt_entry(sym)
+        if base_amt != 0:
+            raise ValueError(f"{sym}: an exchange position already exists; refusing another entry")
         self._set_isolated(sym)                          # isolated margin: one trade can't drain the wallet
         self.fut.futures_change_leverage(symbol=sym, leverage=leverage)
         price = float(self.fut.futures_symbol_ticker(symbol=sym)["price"])
@@ -152,28 +208,52 @@ class BinanceTrader:
                 remaining = round(remaining - q, decimals)
 
         base_amt, _ = self._position_amt_entry(sym)       # baseline (one-per-coin guard -> normally 0)
+        if base_amt != 0:
+            raise ValueError(f"{sym}: an exchange position already exists; refusing another entry")
         placed, last = 0, None
+        confirmed_qty = 0.0
         for i, q in enumerate(chunks, 1):
+            client_id = "entry-" + uuid.uuid4().hex[:28]
+            pending.setdefault(sym, []).append(client_id)
+            self._pending_entries(pending)
             try:
-                last = self.fut.futures_create_order(symbol=sym, side=side.upper(), type="MARKET", quantity=q)
+                last = self.fut.futures_create_order(symbol=sym, side=side.upper(), type="MARKET", quantity=q,
+                                                     newClientOrderId=client_id)
                 placed += 1
             except Exception as e:
                 # NEVER trust the order response/exception for the fill: a -1007 'execution status
                 # unknown' (or an async ack) can fill server-side anyway. The POSITION read below decides.
                 print(f"{sym}: order chunk {i}/{len(chunks)} raised ({e}) — verifying via position", flush=True)
+            last = self._settled_order(sym, client_id)
+            executed = float(last.get("executedQty", 0))
+            if not math.isfinite(executed) or executed < 0 or executed > q + step / 2:
+                raise PositionUnknown(f"{sym}: invalid executed quantity")
+            confirmed_qty += executed
+            if executed < q - step / 2:
+                break
         if remaining >= mn:                               # hit the 50-chunk backstop: report, never hide it
             print(f"{sym}: WARNING order capped at 50 chunks — {remaining:g} qty not placed", flush=True)
         # SOURCE OF TRUTH = the resulting POSITION. Binance/testnet market orders report executedQty
         # async (the create response often shows '0'), so we READ the position — this is the fix for the
         # old 'no quantity filled' false-negative that opened untracked (orphaned) positions.
         amt, entry = base_amt, price
+        previous, stable = None, 0
         for _ in range(12):                               # poll up to ~6s for the fill to settle
             time.sleep(0.5)
             a, e = self._position_amt_entry(sym)
+            if a and (a > 0) != (side.upper() == "BUY"):
+                raise PositionUnknown(f"{sym}: unexpected position direction after entry")
             if abs(a - base_amt) > 0:
                 amt, entry = a, (e or price)
-                break
+                stable = stable + 1 if a == previous else 0
+                if stable >= 2 and abs(abs(a - base_amt) - confirmed_qty) <= step / 2:
+                    break
+            previous = a
         filled_qty = abs(amt - base_amt)
+        if abs(filled_qty - confirmed_qty) > step / 2:
+            raise PositionUnknown(f"{sym}: position does not match confirmed fills")
+        pending.pop(sym, None)
+        self._pending_entries(pending)
         if filled_qty <= 0:                               # genuinely nothing filled -> real rejection
             raise ValueError(f"{sym}: no fill detected on the exchange after placing — treated as rejected")
         notional = filled_qty * entry
@@ -193,17 +273,44 @@ class BinanceTrader:
     def partial_close(self, symbol, fraction):
         """Market-close a FRACTION (0<f<=1) of the open futures position (reduceOnly), split into
         <=maxQty chunks. Used by gainer/special to bank 50% while letting the rest run."""
-        fraction = max(0.0, min(float(fraction), 1.0))
+        fraction = float(fraction)
+        if not 0 < fraction <= 1:
+            raise ValueError("Partial fraction must be in (0, 1]")
         amt, _ = self._position_amt_entry(symbol)
         if amt == 0:
             return {"info": f"No open futures position for {symbol}."}
         if self.dry_run:
             return {"dry_run": True, "would": f"CLOSE {fraction*100:.0f}% of {symbol} ({amt})"}
         side = "SELL" if amt > 0 else "BUY"
-        qty = round(abs(amt) * fraction, self._qty_precision(symbol))
+        step_s, min_s, _ = self._mkt_lot(symbol)
+        step = Decimal(step_s)
+        qty = float((Decimal(str(abs(amt) * fraction)) // step) * step)
         if qty <= 0:
             return {"info": f"{symbol}: fraction too small to close a valid quantity."}
-        return {"partial_closed_qty": self._reduce_only(symbol, side, qty)}   # chunked <=maxQty
+        if qty < float(min_s):
+            return {"partial_closed_qty": 0.0, "remaining_qty": abs(amt)}
+        error = None
+        try:
+            self._reduce_only(symbol, side, qty)
+        except Exception as exc:
+            error = exc
+        time.sleep(0.5)
+        remaining, _ = self._position_amt_entry(symbol)
+        if remaining and (remaining > 0) != (amt > 0):
+            raise PositionUnknown(f"{symbol}: direction changed during partial close")
+        filled = abs(amt) - abs(remaining)
+        if filled < 0 or filled > qty + float(step):
+            raise PositionUnknown(f"{symbol}: unexpected quantity after partial close")
+        orders = getattr(self, "_last_reductions", {}).get(symbol.upper(), [])
+        confirmed = sum(float(x.get("executedQty", 0)) for x in orders)
+        quote = sum(float(x.get("cumQuote", 0) or 0) for x in orders)
+        if filled and (abs(confirmed - filled) > float(step) / 2 or quote <= 0):
+            raise PositionUnknown(f"{symbol}: partial quantity changed but fill details are not verified")
+        if error and not filled:
+            raise error
+        return {"partial_closed_qty": filled, "remaining_qty": abs(remaining),
+                "fraction_filled": filled / abs(amt), "intended_qty": qty,
+                "avg_price": quote / confirmed if confirmed else None}
 
     def _qty_precision(self, symbol):
         for s in self.fut.futures_exchange_info()["symbols"]:
@@ -224,29 +331,44 @@ class BinanceTrader:
     def is_flat(self, symbol):
         """True if there is NO open position for this symbol on the exchange (source of truth)."""
         try:
-            return not any(float(p["positionAmt"]) != 0
-                           for p in self.fut.futures_position_information(symbol=symbol.upper()))
+            return self._position_amt_entry(symbol)[0] == 0
         except Exception:
             return False
 
     def _position_amt_entry(self, symbol):
         """(positionAmt, entryPrice) straight from the exchange — the SOURCE OF TRUTH for fills.
-        Returns (0.0, 0.0) if flat or unreachable. Market fills report async and a -1007 timeout can
+        Returns (0.0, 0.0) only for a verified flat position. Market fills report async and a -1007 timeout can
         fill server-side, so this — not the create-order response — is what decides whether we filled."""
         try:
-            for p in self.fut.futures_position_information(symbol=symbol.upper()):
-                amt = float(p.get("positionAmt") or 0)
+            # V3 omits flat symbols. V2 gives an explicit zero row, avoiding ambiguous absence.
+            rows = self.fut._request_futures_api("get", "positionRisk", True, 2,
+                                                data={"symbol": symbol.upper()})
+            if not isinstance(rows, list) or not rows:
+                raise ValueError("Empty or malformed position response")
+            for p in rows:
+                if p.get("symbol") != symbol.upper():
+                    raise ValueError("Position response is for a different symbol")
+                if p.get("positionSide", "BOTH") != "BOTH":
+                    raise ValueError("Hedge-mode positions are not supported")
+                if "positionAmt" not in p:
+                    raise ValueError("Position quantity is missing")
+                amt = float(p["positionAmt"])
+                if not math.isfinite(amt):
+                    raise ValueError("Non-finite position quantity")
                 if amt != 0:
-                    return amt, float(p.get("entryPrice") or 0)
-        except Exception:
-            pass
+                    entry = float(p.get("entryPrice") or 0)
+                    if not math.isfinite(entry) or entry <= 0:
+                        raise ValueError("Invalid entry price")
+                    return amt, entry
+        except Exception as exc:
+            raise PositionUnknown(f"{symbol}: position could not be verified") from exc
         return 0.0, 0.0
 
     def _reduce_only(self, symbol, side, qty, price=None):
         """Submit reduceOnly close order(s) for `qty`, SPLIT into <=maxQty chunks (Binance caps a
         single order at MARKET_LOT_SIZE maxQty — the same cap that limits opens). MARKET when price is
-        None, else LIMIT GTC. Raises on the first rejection (caller decides the fallback); returns the
-        quantity it managed to submit."""
+        None, else LIMIT IOC. Raises on the first rejection (caller decides the fallback); returns the
+        quantity confirmed executed."""
         sym = symbol.upper()
         step_s, min_s, max_s = self._mkt_lot(sym)
         step, mn, mx = float(step_s), float(min_s), float(max_s)
@@ -256,18 +378,41 @@ class BinanceTrader:
             return round(math.floor(q / step + 1e-9) * step, dec) if step > 0 else round(q, dec)
 
         per, remaining, submitted, guard = _floor(mx), _floor(qty), 0.0, 0
+        responses = []
+        self._last_reductions = getattr(self, "_last_reductions", {})
+        self._last_reductions[sym] = responses
         while remaining >= mn and guard < 80:
             guard += 1
-            q = _floor(min(remaining, per))
+            live, _ = self._position_amt_entry(sym)
+            if not live:
+                break
+            if (live > 0) != (side == "SELL"):
+                raise PositionUnknown(f"{sym}: close direction no longer matches the position")
+            q = _floor(min(remaining, per, abs(live)))
             if q < mn:
                 break
             if price is None:
-                self.fut.futures_create_order(symbol=sym, side=side, type="MARKET",
-                                              quantity=q, reduceOnly=True)
+                response = self.fut.futures_create_order(symbol=sym, side=side, type="MARKET",
+                                                        quantity=q, reduceOnly=True)
+                responses.append(response)
             else:
-                self.fut.futures_create_order(symbol=sym, side=side, type="LIMIT", timeInForce="GTC",
-                                              quantity=q, price=price, reduceOnly=True)
-            remaining = round(remaining - q, dec); submitted += q
+                response = self.fut.futures_create_order(symbol=sym, side=side, type="LIMIT", timeInForce="IOC",
+                                                        quantity=q, price=price, reduceOnly=True)
+                responses.append(response)
+            for _ in range(10):
+                actual = self.fut.futures_get_order(symbol=sym, orderId=response["orderId"])
+                if actual.get("status") in ("FILLED", "CANCELED", "EXPIRED", "REJECTED"):
+                    break
+                time.sleep(0.2)
+            else:
+                raise PositionUnknown(f"{sym}: reduction execution is still pending")
+            executed = float(actual.get("executedQty", 0))
+            responses[-1] = actual
+            if executed <= 0:
+                break
+            remaining = round(remaining - executed, dec); submitted += executed
+            if executed < q:
+                break
         return submitted
 
     def force_close(self, symbol):
@@ -275,6 +420,7 @@ class BinanceTrader:
         Market reduceOnly first; if the exchange rejects it (thin-coin PERCENT_PRICE / -4131),
         retry with a reduce-only LIMIT at the aggressive edge of the allowed price band."""
         sym = symbol.upper()
+        self.last_close_error = None
         amt, _ = self._position_amt_entry(sym)
         if amt == 0:
             return True                                    # already flat
@@ -283,89 +429,41 @@ class BinanceTrader:
         side = "SELL" if amt > 0 else "BUY"
         try:
             self._reduce_only(sym, side, abs(amt))         # MARKET reduceOnly, chunked <=maxQty
-        except Exception:                                  # thin coin rejected the market order(s)
+        except PositionUnknown as exc:
+            self.last_close_error = f"Close status unknown: {exc}"
+            return False
+        except Exception as exc:
+            self.last_close_error = f"Reduce-only market rejected: {exc}"
             try:                                           # aggressive reduceOnly LIMIT for whatever remains
                 a2, _ = self._position_amt_entry(sym)
                 if a2 != 0:
                     s2 = "SELL" if a2 > 0 else "BUY"
                     mark = float(self.fut.futures_mark_price(symbol=sym)["markPrice"])
                     up, dn = self._percent_price_bounds(sym)
-                    px = round(mark * (up if s2 == "BUY" else dn), self._price_precision(sym))
+                    # Round into the permitted band using tickSize, not display precision.
+                    px = self._stop_price(sym, mark * (up if s2 == "BUY" else dn),
+                                          1 if s2 == "SELL" else -1)
                     self._reduce_only(sym, s2, abs(a2), price=px)
-            except Exception:
-                pass
+            except Exception as exc:
+                self.last_close_error += f"; reduce-only limit rejected: {exc}"
         time.sleep(1)
-        return self.is_flat(sym)
+        flat = self.is_flat(sym)
+        if flat:
+            self.last_close_error = None
+        elif self.last_close_error is None:
+            self.last_close_error = "Exchange has not confirmed a flat position after the close"
+        return flat
 
     def _plain_market_close(self, symbol, side, qty):
-        """PLAIN (NON-reduceOnly) market order(s) of exactly `qty`, chunked <=maxQty. RECOVERY ONLY:
-        used to flatten a position when reduceOnly closes are being REJECTED (Binance TESTNET can
-        reject a valid reduceOnly close outright — that is what left the desynced CAKE short stuck).
-        `qty` must be read from the live position right before calling, so an exact-size opposite
-        market flattens it without over/under-shooting."""
-        sym = symbol.upper()
-        step_s, min_s, max_s = self._mkt_lot(sym)
-        step, mn, mx = float(step_s), float(min_s), float(max_s)
-        dec = max(0, -Decimal(step_s).normalize().as_tuple().exponent)
-
-        def _floor(q):
-            return round(math.floor(q / step + 1e-9) * step, dec) if step > 0 else round(q, dec)
-
-        per, remaining, submitted, guard = _floor(mx), _floor(qty), 0.0, 0
-        while remaining >= mn and guard < 80:
-            guard += 1
-            q = _floor(min(remaining, per))
-            if q < mn:
-                break
-            self.fut.futures_create_order(symbol=sym, side=side, type="MARKET", quantity=q)
-            remaining = round(remaining - q, dec); submitted += q
-        return submitted
+        raise PositionUnknown("Non-reduce-only recovery is disabled: it can reverse a position")
 
     def reconcile_flatten(self, symbol):
-        """Flatten whatever position is REALLY on the exchange for `symbol`; return (is_flat, note).
-        Three escalating tiers: reduceOnly MARKET -> reduceOnly aggressive LIMIT -> PLAIN MARKET of the
-        exact opposite size. The plain-market tier exists because testnet does not reliably honour
-        reduceOnly (it can reject a valid reduceOnly close, which is exactly why the desynced position
-        got stuck with zero orders ever reaching the book). Every exception is captured into the
-        returned note — never silently swallowed like force_close — so the guard can log WHY."""
-        sym = symbol.upper()
-        notes = []
-        amt, _ = self._position_amt_entry(sym)
-        if amt == 0:
-            return True, "already flat"
-        if self.dry_run:
-            return True, "dry_run"
-        side = "SELL" if amt > 0 else "BUY"
-        try:                                               # tier 1: reduceOnly MARKET
-            self._reduce_only(sym, side, abs(amt))
-        except Exception as e:
-            notes.append(f"reduceOnly-market: {e}")
-        time.sleep(1)
-        if self.is_flat(sym):
-            return True, "; ".join(notes) or "reduceOnly market"
-        try:                                               # tier 2: reduceOnly aggressive LIMIT
-            a2, _ = self._position_amt_entry(sym)
-            if a2 != 0:
-                s2 = "SELL" if a2 > 0 else "BUY"
-                mark = float(self.fut.futures_mark_price(symbol=sym)["markPrice"])
-                up, dn = self._percent_price_bounds(sym)
-                px = round(mark * (up if s2 == "BUY" else dn), self._price_precision(sym))
-                self._reduce_only(sym, s2, abs(a2), price=px)
-        except Exception as e:
-            notes.append(f"reduceOnly-limit: {e}")
-        time.sleep(1)
-        if self.is_flat(sym):
-            return True, "; ".join(notes) or "reduceOnly limit"
-        try:                                               # tier 3: PLAIN MARKET, exact size (testnet-safe)
-            a3, _ = self._position_amt_entry(sym)
-            if a3 != 0:
-                s3 = "SELL" if a3 > 0 else "BUY"
-                self._plain_market_close(sym, s3, abs(a3))
-        except Exception as e:
-            notes.append(f"plain-market: {e}")
-        time.sleep(1)
-        ok = self.is_flat(sym)
-        return ok, ("; ".join(notes) or ("plain market" if ok else "still not flat"))
+        """Retain protection and state until a reduce-only close is confirmed."""
+        try:
+            flat = self.force_close(symbol)
+            return flat, "verified flat" if flat else "not verified flat; will retry"
+        except Exception as exc:
+            return False, str(exc)
 
     # ---------- exchange-sourced history / P&L (the bot never computes these itself) ----------
     def income_history(self, days=30):
@@ -404,47 +502,33 @@ class BinanceTrader:
             return None
 
     def oi_rising(self, symbol, pct=2.0, lookback_min=45):
-        """True if OPEN INTEREST rose >= pct% over the last lookback_min minutes — i.e. fresh money is
-        entering behind the move (validated to sharply improve entry quality). Uses Binance's public
-        5-min open-interest history. Retries ONCE to ride out a transient blip; returns None only if the
-        data still can't be evaluated, so callers can FAIL-CLOSED (no OI confirmation -> no trade)."""
-        need = max(2, lookback_min // 5 + 1)
-        for attempt in range(2):                                   # 2 tries: original + one retry
-            try:
-                d = requests.get("https://fapi.binance.com/futures/data/openInterestHist",
-                                 params={"symbol": symbol.upper(), "period": "5m", "limit": need + 1},
-                                 timeout=10).json()
-                if not isinstance(d, list) or len(d) < 2:
-                    raise ValueError("no OI history")
-                then_oi, now_oi = float(d[0]["sumOpenInterest"]), float(d[-1]["sumOpenInterest"])
-                if then_oi <= 0:
-                    raise ValueError("zero baseline OI")
-                return (now_oi / then_oi - 1) * 100 >= pct
-            except Exception:
-                if attempt == 0:
-                    time.sleep(1.0)                                # brief pause, then retry once
-                    continue
-                return None                                        # still failing -> caller fails closed
+        """Coinalyze first, direct Binance fallback; None means neither is usable."""
+        from .coinalyze import oi_change
+        change, _ = oi_change(symbol, float(lookback_min) / 60, self)
+        return None if change is None else change >= pct
 
     # ---------- helpers for the auto-bot ----------
     def oi_change_pct(self, symbol, hours=4):
-        """OPEN INTEREST change (%) over the last `hours`, sampled HOURLY. This is the GAINER
-        strategy's gate — validated at 4h/+2%. It is deliberately separate from oi_rising() above
-        (45m), which fires on ~0% of gainer signals because the OI surge PRECEDES the price
-        ranking by hours. Returns None if it can't be evaluated, so callers FAIL CLOSED."""
-        n = max(1, int(hours))
+        """Direct Binance fallback using exact, fresh five-minute OI timestamps."""
+        from .coinalyze import _pct_change
+        minutes = round(float(hours) * 60)
+        if minutes <= 0 or minutes % 5 or minutes // 5 + 1 > 500:
+            raise ValueError("OI lookback must fit 500 five-minute samples")
+        end = int(time.time()) // 300 * 300 - 300
         for attempt in range(2):                                   # 2 tries: original + one retry
             try:
-                d = requests.get("https://fapi.binance.com/futures/data/openInterestHist",
-                                 params={"symbol": symbol.upper(), "period": "1h", "limit": n + 2},
-                                 timeout=10).json()
-                if not isinstance(d, list) or len(d) < n + 1:
-                    raise ValueError("not enough OI history")
-                then_oi = float(d[-(n + 1)]["sumOpenInterest"])
-                now_oi = float(d[-1]["sumOpenInterest"])
-                if then_oi <= 0:
-                    raise ValueError("zero baseline OI")
-                return (now_oi / then_oi - 1) * 100
+                response = requests.get("https://fapi.binance.com/futures/data/openInterestHist",
+                                        params={"symbol": symbol.upper(), "period": "5m",
+                                                "startTime": (end - minutes * 60) * 1000,
+                                                "endTime": end * 1000,
+                                                "limit": minutes // 5 + 1}, timeout=10)
+                response.raise_for_status()
+                d = response.json()
+                history = [{"t": int(x["timestamp"]) // 1000, "c": x["sumOpenInterest"]} for x in d]
+                change = _pct_change(history, minutes, end)
+                if change is None:
+                    raise ValueError("incomplete or stale OI history")
+                return change
             except Exception:
                 if attempt == 0:
                     time.sleep(1.0)
@@ -481,29 +565,172 @@ class BinanceTrader:
                 return s["pricePrecision"]
         return 2
 
+    def check_entry_liquidity(self, symbol, side, margin, leverage, max_spread_pct=0.5, max_slippage_pct=0.5):
+        if side not in (-1, 1) or not all(math.isfinite(float(x)) and float(x) > 0
+                for x in (margin, leverage, max_spread_pct, max_slippage_pct)):
+            raise ValueError("Invalid entry liquidity parameters")
+        book = self.fut.futures_order_book(symbol=symbol.upper(), limit=100)
+        bid, ask = float(book["bids"][0][0]), float(book["asks"][0][0])
+        if not 0 < bid <= ask or not math.isfinite(ask):
+            raise ValueError("Invalid or crossed order book")
+        if (ask / bid - 1) * 100 > max_spread_pct:
+            raise ValueError("Entry spread exceeds safety limit")
+        mark = float(self.fut.futures_mark_price(symbol=symbol.upper())["markPrice"])
+        if not math.isfinite(mark) or mark <= 0:
+            raise ValueError("Invalid mark price")
+        up, down = self._percent_price_bounds(symbol)
+        best = ask if side > 0 else bid
+        remaining = float(margin) * leverage / best
+        quote = quantity = 0.0
+        levels = book["asks"] if side > 0 else book["bids"]
+        for px, size in levels:
+            px, size = float(px), float(size)
+            if not math.isfinite(px) or not math.isfinite(size) or px <= 0 or size <= 0:
+                raise ValueError("Invalid book depth")
+            if (side > 0 and px > mark * up) or (side < 0 and px < mark * down):
+                break
+            take = min(size, remaining)
+            quantity += take
+            quote += take * px
+            remaining -= take
+            if remaining <= 1e-9:
+                break
+        if remaining > 1e-9 or quantity <= 0:
+            raise ValueError("Insufficient executable depth inside Binance price band")
+        if side * (quote / quantity / best - 1) * 100 > max_slippage_pct:
+            raise ValueError("Estimated entry slippage exceeds safety limit")
+        return True
+
+    def stop_status(self, symbol, side, stop_price, opened_ms=0):
+        """Inspect the exchange stop lifecycle, not just its placement acknowledgement."""
+        sym = symbol.upper()
+        close_side = "SELL" if side > 0 else "BUY"
+        errors = []
+        for method in ("futures_get_open_algo_orders", "futures_get_open_orders"):
+            try:
+                rows = getattr(self.fut, method)(symbol=sym)
+                if isinstance(rows, dict):
+                    rows = rows.get("orders", [rows])
+                if not isinstance(rows, list):
+                    raise ValueError("Malformed open-stop response")
+                for order in rows:
+                    trigger = float(order.get("triggerPrice", order.get("stopPrice", 0)))
+                    # Legacy stops were rounded to display precision. Allow rounding noise only.
+                    tolerance = max(abs(stop_price) * 0.0002, 1e-8)
+                    if (order.get("symbol") == sym and order.get("side") == close_side
+                            and order.get("orderType", order.get("type")) == "STOP_MARKET"
+                            and order.get("algoStatus", order.get("status")) == "NEW"
+                            and order.get("positionSide", "BOTH") == "BOTH"
+                            and str(order.get("closePosition")).lower() == "true"
+                            and trigger > 0 and side * (trigger - stop_price) >= -tolerance):
+                        return {"status": "active", "id": order.get("algoId", order.get("orderId")),
+                                "trigger": trigger}
+            except Exception as exc:
+                errors.append(str(exc))
+        try:
+            orders = self.fut.futures_get_all_algo_orders(symbol=sym, limit=100)
+            relevant = [o for o in orders if o.get("side") == close_side
+                        and o.get("orderType") == "STOP_MARKET"
+                        and str(o.get("closePosition")).lower() == "true"
+                        and int(o.get("createTime", 0)) >= opened_ms - 5000]
+            latest = max(relevant, key=lambda o: int(o.get("createTime", 0)), default={})
+            if latest.get("algoStatus") in {"REJECTED", "EXPIRED", "CANCELED", "FINISHED", "TRIGGERED"}:
+                return {"status": "terminal", "reason": latest.get("rejectReason") or latest["algoStatus"],
+                        "id": latest.get("algoId")}
+        except Exception as exc:
+            errors.append(str(exc))
+        return {"status": "unknown" if errors else "missing", "reason": "; ".join(errors) or "No active stop"}
+
+    def exit_fill_price(self, symbol, opened_ms, side, quantity=None):
+        """VWAP of the latest closing fills covering the remaining tracked quantity."""
+        rows = self.fut.futures_account_trades(symbol=symbol.upper(), startTime=int(opened_ms), limit=1000)
+        if not isinstance(rows, list) or len(rows) == 1000:
+            raise PositionUnknown("Exit fill history unavailable or incomplete")
+        rows = [x for x in rows if x.get("side") == ("SELL" if side > 0 else "BUY")
+                and x.get("positionSide", "BOTH") == "BOTH" and int(x["time"]) >= opened_ms]
+        rows.sort(key=lambda x: (int(x["time"]), int(x["id"])), reverse=True)
+        if not rows:
+            raise PositionUnknown("No verified closing executions yet")
+        if quantity is None:
+            rows = [x for x in rows if x["orderId"] == rows[0]["orderId"]]
+        remaining = float(quantity) if quantity is not None else float("inf")
+        quote = filled = 0.0
+        for row in rows:
+            qty, price = float(row["qty"]), float(row["price"])
+            if not math.isfinite(qty) or not math.isfinite(price) or qty <= 0 or price <= 0:
+                raise PositionUnknown("Invalid closing execution")
+            take = min(remaining, qty)
+            quote += take * price
+            filled += take
+            remaining -= take
+            if remaining <= 1e-9:
+                break
+        if quantity is not None and remaining > max(1e-8, float(quantity) * 1e-7):
+            raise PositionUnknown("Closing executions do not cover tracked quantity")
+        return quote / filled
+
+    def _stop_price(self, symbol, price, side):
+        from decimal import ROUND_CEILING, ROUND_FLOOR
+        info = next(x for x in self.fut.futures_exchange_info()["symbols"] if x["symbol"] == symbol.upper())
+        tick = Decimal(next(x["tickSize"] for x in info["filters"] if x["filterType"] == "PRICE_FILTER"))
+        value = Decimal(str(price))
+        if not value.is_finite() or value <= 0 or tick <= 0:
+            raise ValueError("Invalid stop price or tick")
+        rounding = ROUND_CEILING if side > 0 else ROUND_FLOOR
+        return float((value / tick).to_integral_value(rounding=rounding) * tick)
+
+    def _has_stop(self, symbol, side, kind, price):
+        close_side = "SELL" if side > 0 else "BUY"
+        for method in ("futures_get_open_orders", "futures_get_open_algo_orders"):
+            try:
+                rows = getattr(self.fut, method)(symbol=symbol.upper())
+                if isinstance(rows, dict):
+                    rows = rows.get("orders", [rows])
+                for order in rows:
+                    if (order.get("symbol") != symbol.upper() or order.get("side") != close_side
+                            or order.get("orderType", order.get("type")) != kind
+                            or str(order.get("closePosition")).lower() != "true"
+                            or order.get("positionSide", "BOTH") != "BOTH"
+                            or order.get("algoStatus", order.get("status")) != "NEW"):
+                        continue
+                    trigger = float(order.get("triggerPrice", order.get("stopPrice", 0)))
+                    if kind == "STOP_MARKET" and trigger > 0 and side * (trigger - price) >= -1e-10:
+                        return True
+                    if kind != "STOP_MARKET" and abs(trigger - price) <= 1e-10:
+                        return True
+            except Exception:
+                continue
+        return False
+
     def place_stops(self, symbol, position_side, tp_price, sl_price):
-        """Put a REAL stop-loss (+ optional take-profit) on the exchange (fires even if the
-        bot is off). Pass tp_price=None to place ONLY the stop-loss (trailing-stop mode).
-        position_side: +1 long / -1 short."""
+        """An acknowledgement is insufficient: verify the stop in exchange open orders."""
         if self.dry_run:
             return {"dry_run": True}
-        close_side = "SELL" if position_side > 0 else "BUY"
-        prec = self._price_precision(symbol)
-        orders = [("STOP_MARKET", sl_price)]
-        if tp_price is not None:
-            orders.append(("TAKE_PROFIT_MARKET", tp_price))
         out = {}
-        for kind, price in orders:
+        for kind, price in [("STOP_MARKET", sl_price), ("TAKE_PROFIT_MARKET", tp_price)]:
+            if price is None:
+                continue
             try:
-                self.fut.futures_create_order(symbol=symbol.upper(), side=close_side, type=kind,
-                                              stopPrice=round(price, prec), closePosition=True)
-                out[kind] = "placed"
-            except Exception as e:
-                out[kind] = f"failed: {e}"
+                price = self._stop_price(symbol, price, position_side)
+                if not self._has_stop(symbol, position_side, kind, price):
+                    close_side = "SELL" if position_side > 0 else "BUY"
+                    try:
+                        self.fut.futures_create_order(symbol=symbol.upper(), side=close_side, type=kind,
+                                                      stopPrice=price, closePosition=True)
+                    except Exception as exc:
+                        if getattr(exc, "code", None) != -4120:
+                            raise
+                        self.fut.futures_create_algo_order(symbol=symbol.upper(), side=close_side,
+                                                          algoType="CONDITIONAL", type=kind,
+                                                          triggerPrice=price, closePosition="true")
+                out[kind] = "placed" if self._has_stop(symbol, position_side, kind, price) else "unverified"
+            except Exception as exc:
+                out[kind] = f"failed: {exc}"
         return out
 
     def cancel_open_orders(self, symbol):
-        try:
-            self.fut.futures_cancel_all_open_orders(symbol=symbol.upper())
-        except Exception:
-            pass
+        for method in ("futures_cancel_all_open_orders", "futures_cancel_all_algo_open_orders"):
+            try:
+                getattr(self.fut, method)(symbol=symbol.upper())
+            except Exception:
+                pass
