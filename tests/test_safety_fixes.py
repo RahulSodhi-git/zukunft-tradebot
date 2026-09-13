@@ -564,6 +564,13 @@ class SafetyTests(unittest.TestCase):
             self.assertFalse(bot._safe_close(trader, "TESTUSDT", pos, "stop", 1, state))
         self.assertIn("close_intent", state["TESTUSDT"])
 
+    def test_fast_reads_do_not_starve_watcher(self):
+        state = {"TESTUSDT": {"entry": 1}}
+        with patch.object(bot, "_LAST_WATCH", [0]), patch("time.monotonic", return_value=100), \
+                patch.object(bot, "watch_positions") as watch:
+            self.assertEqual(bot._read_with_watch(Mock(), {}, state, lambda: 7), 7)
+            self.assertGreaterEqual(watch.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

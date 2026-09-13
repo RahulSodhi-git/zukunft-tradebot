@@ -28,12 +28,18 @@ from trader import guards
 from trader import coinalyze          # Coinalyze first, direct Binance fallback
 
 _READ_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="market-read")
+_LAST_WATCH = [0.0]
 
 
 def _read_with_watch(t, r, state, fn, *args, **kwargs):
     """Keep exits on the owner thread while a slow, read-only task runs."""
+    interval = max(0.1, float(r.get("watch_seconds", 1)))
+    if state and time.monotonic() - _LAST_WATCH[0] >= interval:
+        watch_positions(t, r, state)
     future = _READ_POOL.submit(fn, *args, **kwargs)
-    while not wait([future], timeout=max(0.1, float(r.get("watch_seconds", 1))))[0]:
+    while not wait([future], timeout=interval)[0]:
+        watch_positions(t, r, state)
+    if state and time.monotonic() - _LAST_WATCH[0] >= interval:
         watch_positions(t, r, state)
     return future.result()
 
@@ -749,6 +755,7 @@ def watch_positions(t, r, state):
     No downloads, no backtests. One API call covers every open trade.
     This is what closes a winner the moment it turns, instead of ~2.5 min later."""
     # manual closes requested from the dashboard (✕ button) — act on them first, near-instantly
+    _LAST_WATCH[0] = time.monotonic()
     reqs = _take_close_requests()
     for sym in reqs:
         pos = state.get(sym)
