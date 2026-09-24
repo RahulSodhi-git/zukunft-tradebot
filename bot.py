@@ -690,20 +690,54 @@ def _safe_close(t, symbol, pos, reason, price, state):
         pos["close_intent"] = {"reason": reason, "created": time.time()}
         save_state(state)
         note(f"Exit pending for {_coin(symbol)}: {reason}. New entries blocked until resolved.")
-    if time.time() - pos.get("close_attempt_at", 0) < 2:
+    intent = pos["close_intent"]
+    intent.setdefault("initial_qty", pos.get("qty"))
+    intent.setdefault("initial_size", pos.get("size"))
+    attempts = intent.get("attempts", 0)
+    if time.time() - pos.get("close_attempt_at", 0) < min(60, 2 ** min(max(attempts, 1), 6)):
         return False
-    reason = pos["close_intent"]["reason"]
+    reason = intent["reason"]
     pos["close_attempt_at"] = time.time()
-    if t.force_close(symbol):                        # market, with a limit fallback for thin coins
-        price = t.exit_fill_price(symbol, int(pos.get("open_epoch", 0) * 1000), pos["side"], pos.get("qty"))
-        t.cancel_open_orders(symbol)
-        if _record_close(pos, symbol, price, reason, t) is False:
-            return False  # Keep the durable exit until its history row is safely recorded.
-        state.pop(symbol, None)
-        save_state(state)
-        log(f"CLOSE {symbol} @ {price:.6g}  ({reason})")
-        return True
-    detail = getattr(t, "last_close_error", None) or "exchange closure not confirmed"
+    intent["attempts"] = attempts + 1
+    save_state(state)
+    try:
+        if t.force_close(symbol):
+            price = t.exit_fill_price(symbol, int(pos.get("open_epoch", 0) * 1000), pos["side"], intent["initial_qty"])
+            pos["qty"] = 0
+            pos["stop_placed"] = False
+            pos["protection_status"] = "flat"
+            t.cancel_open_orders(symbol)
+            # Emergency partial fills belong to the entire original final leg.
+            record_pos = dict(pos, qty=intent["initial_qty"])
+            if intent["initial_size"] is not None:
+                record_pos["size"] = intent["initial_size"]
+            if _record_close(record_pos, symbol, price, reason, t) is not False:
+                state.pop(symbol, None)
+                save_state(state)
+                log(f"CLOSE {symbol} @ {price:.6g}  ({reason})")
+                return True
+            intent["last_error"] = "Exchange flat; close history write failed"
+        else:
+            intent["last_error"] = str(getattr(t, "last_close_error", None) or "exchange closure not confirmed")
+    except Exception as exc:
+        intent["last_error"] = str(exc)
+        raise
+    finally:
+        if symbol in state:
+            try:
+                amt, _ = t._position_amt_entry(symbol)
+                pos["qty"] = abs(amt)
+                pos["quantity_checked_at"] = time.time()
+                if intent["initial_qty"] and intent["initial_size"] is not None:
+                    pos["size"] = intent["initial_size"] * abs(amt) / intent["initial_qty"]
+            except Exception:
+                pos["quantity_checked_at"] = None
+            intent["manual_attention"] = intent["attempts"] >= 3
+            if intent["manual_attention"] and time.time() - intent.get("alert_at", 0) >= 300:
+                note(f"ACTION REQUIRED: {symbol} exit unresolved; new entries blocked. {intent.get('last_error', '')}")
+                intent["alert_at"] = time.time()
+            save_state(state)
+    detail = intent.get("last_error", "exchange closure not confirmed")
     log(f"{symbol}: close FAILED ({reason}) - position kept; {detail}")
     return False
 
@@ -779,8 +813,7 @@ def watch_positions(t, r, state):
         if not pos:
             continue
         try:
-            if not pos.get("close_intent"):
-                _check_protection(t, sym, pos, r, state)
+            _check_protection(t, sym, pos, r, state)
             if pos.get("close_intent"):
                 _safe_close(t, sym, pos, pos["close_intent"]["reason"], price or pos["entry"], state)
                 continue
@@ -1060,7 +1093,7 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME, candidate=None):
 
 def _open_news_trade(t, symbol, direction, usdt, r, state, headline):
     """Open a trade purely on a news signal (no strategy). Uses its own extra slot."""
-    if not r.get("news_enabled", False) or not _can_open_now(r) or symbol in state or not _entry_safety_ok(t, state):
+    if _excluded(symbol, r) or not r.get("news_enabled", False) or not _can_open_now(r) or symbol in state or not _entry_safety_ok(t, state):
         return False
     try:
         leverage = min(r.get("news_leverage", 2), r.get("max_leverage", 5))
@@ -1260,7 +1293,7 @@ def _open_special_trade(t, symbol, direction, usdt, r, state, reason, gainer=Fal
     """Opens a special OR a gainer trade. A gainer is marked special=True too, so it reuses the
     whole special lifecycle (ladder stop, hard floor, fast watcher, max-hold) unchanged — the only
     difference is the extra 50%-at-first-rung partial TP handled in _special_manage_stop."""
-    if not _entry_safety_ok(t, state) or not _can_open_now(r) or _coin_banned(symbol, r) or _on_cooldown(symbol, r):
+    if _excluded(symbol, r) or not _entry_safety_ok(t, state) or not _can_open_now(r) or _coin_banned(symbol, r) or _on_cooldown(symbol, r):
         return False
     if symbol in state:                          # ONE open trade per coin across ALL strategies
         log(f"skip {symbol}: a trade is already open on this coin (one-per-coin guard)")

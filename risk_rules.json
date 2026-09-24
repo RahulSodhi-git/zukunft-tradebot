@@ -70,6 +70,7 @@
   "open_batch_window_min": 30,
 
   "exclude_symbols": [
+    "KERNEL",
     "BTC", "ETH", "BNB", "SOL", "XRP", "BCH", "LTC", "ADA", "TRX", "DOGE", "TON", "DOT",
     "XAU", "XAG", "XPT", "XPD", "XAT", "PAXG", "XAUT",
     "NVDA", "GOOGL", "MSTR", "TSLA", "AAPL", "META", "AMZN", "MSFT", "SOXL", "COIN"

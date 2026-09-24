@@ -251,6 +251,15 @@ def dashboard():
             state = json.load(open(STATE))
         except Exception:
             pass
+    for symbol, pos in state.items():
+        pending = pos.get("close_intent")
+        if pending:
+            st.error(f"EXIT PENDING: {symbol}. New entries blocked. "
+                     f"Tracked quantity: {pos.get('qty', 'unknown')}; "
+                     f"exchange protection: {pos.get('protection_status', 'unknown')}; "
+                     f"attempts: {pending.get('attempts', 0)}. "
+                     f"{pending.get('last_error', pending.get('reason', ''))} "
+                     + ("Manual attention required." if pending.get('manual_attention') else ""))
     rules = {}
     try:
         rules = json.load(open(ROOT / "risk_rules.json"))
@@ -482,7 +491,7 @@ def dashboard():
                 stop_lbl = 'break-even' if cur_stop == 0 else f'+{cur_stop:g}% margin'
                 nxt = ladder[rung][0] if rung < len(ladder) else None
                 nxt_txt = f' &middot; next rung +{nxt:g}%' if nxt else ''
-                mid = (f'🔒 stop locked at {stop_lbl}{nxt_txt} '
+                mid = (f'Software exit trigger at {stop_lbl}{nxt_txt} '
                        f'&middot; full close +{tgt_m:g}% margin')
             sl_txt = fnum(eff_sl)
         else:                                                     # legacy % trailing stop

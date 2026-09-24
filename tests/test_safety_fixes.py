@@ -471,7 +471,7 @@ class SafetyTests(unittest.TestCase):
         with patch("time.time", return_value=1003):
             bot.watch_positions(trader, {}, state)
         self.assertEqual(trader.force_close.call_count, 2)
-        trader.stop_status.assert_called_once()
+        self.assertEqual(trader.stop_status.call_count, 2)
         self.assertIn("MINAUSDT", state)
 
     def test_unknown_protection_timeout_latches_exit(self):
@@ -563,6 +563,54 @@ class SafetyTests(unittest.TestCase):
         with patch.object(bot, "_record_close", return_value=False):
             self.assertFalse(bot._safe_close(trader, "TESTUSDT", pos, "stop", 1, state))
         self.assertIn("close_intent", state["TESTUSDT"])
+
+    def test_pending_exit_updates_quantity_preserves_full_leg_and_backs_off(self):
+        pos = {"side": 1, "entry": 1, "qty": 10, "size": 100, "open_epoch": 1}
+        state = {"TESTUSDT": pos}
+        trader = Mock(force_close=Mock(return_value=False), last_close_error="-2022",
+                      _position_amt_entry=Mock(return_value=(6, 1)))
+        with patch("time.time", return_value=1000):
+            self.assertFalse(bot._safe_close(trader, "TESTUSDT", pos, "stop", 1, state))
+        self.assertEqual(pos["qty"], 6)
+        self.assertEqual(pos["size"], 60)
+        state = json.loads(json.dumps(state))
+        pos = state["TESTUSDT"]
+        for now in (1003, 1004, 1007):
+            with patch("time.time", return_value=now):
+                bot._safe_close(trader, "TESTUSDT", pos, "other", 1, state)
+        self.assertEqual(trader.force_close.call_count, 3)
+        self.assertTrue(pos["close_intent"]["manual_attention"])
+        self.assertFalse(bot._entry_safety_ok(trader, state))
+        trader.force_close.return_value = True
+        trader.exit_fill_price.return_value = .95
+        with patch("time.time", return_value=1015), patch.object(bot, "_record_close") as record:
+            self.assertTrue(bot._safe_close(trader, "TESTUSDT", pos, "other", 1, state))
+            self.assertEqual(record.call_args.args[0]["size"], 100)
+            self.assertEqual(record.call_args.args[0]["qty"], 10)
+            trader.exit_fill_price.assert_called_once_with("TESTUSDT", 1000, 1, 10)
+        self.assertFalse(state)
+
+    def test_failed_close_exception_is_durable_and_position_unknown_not_flat(self):
+        pos = {"side": 1, "entry": 1, "qty": 10, "size": 100}
+        state = {"TESTUSDT": pos}
+        trader = Mock(force_close=Mock(side_effect=TimeoutError("offline")),
+                      _position_amt_entry=Mock(side_effect=PositionUnknown("offline")))
+        with self.assertRaises(TimeoutError):
+            bot._safe_close(trader, "TESTUSDT", pos, "stop", 1, state)
+        with open(bot.STATE_FILE) as handle:
+            saved = json.load(handle)["TESTUSDT"]
+        self.assertEqual(saved["qty"], 10)
+        self.assertEqual(saved["close_intent"]["last_error"], "offline")
+        self.assertIsNone(saved["quantity_checked_at"])
+
+    def test_quarantine_blocks_direct_special_gainer_and_news_entries(self):
+        trader = Mock()
+        rules = {"exclude_symbols": ["KERNEL"], "news_enabled": True}
+        self.assertTrue(bot._excluded("KERNELUSDT", rules))
+        for gainer in (False, True):
+            self.assertFalse(bot._open_special_trade(trader, "KERNELUSDT", 1, 100, rules, {}, "test", gainer))
+        self.assertFalse(bot._open_news_trade(trader, "KERNELUSDT", 1, 100, rules, {}, "test"))
+        trader.futures_market_order.assert_not_called()
 
     def test_fast_reads_do_not_starve_watcher(self):
         state = {"TESTUSDT": {"entry": 1}}
