@@ -1,6 +1,7 @@
 """Hard safety limits enforced in code — the AI cannot bypass these."""
 import json
 import os
+from runtime_control import entries_paused
 
 _RULES_PATH = os.path.join(os.path.dirname(__file__), "..", "risk_rules.json")
 
@@ -16,6 +17,8 @@ def _rules():
 
 def check_order(symbol, usdt_amount, leverage=1):
     """Reject unsafe orders BEFORE they reach Binance. Returns True if allowed."""
+    if entries_paused():
+        raise RiskError("New entries are paused; position exits remain active.")
     r = _rules()
     if not r.get("trading_enabled", True):
         raise RiskError("Kill switch is ON (trading_enabled=false in risk_rules.json).")

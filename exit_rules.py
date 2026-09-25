@@ -14,7 +14,7 @@ def normal_stop(pos, price, rules):
     if rules.get('normal_exit_mode', 'trail') == 'ladder':
         leverage = pos.get('leverage', 1) or 1
         for trigger, locked in rules.get('normal_stop_ladder', [[25, 0], [50, 25], [75, 50]]):
-            if gain * leverage >= trigger:
+            if gain * leverage >= trigger - 1e-9:
                 level = entry * (1 + side * locked / leverage / 100)
                 stop = max(stop, level) if side > 0 else min(stop, level)
                 armed = True

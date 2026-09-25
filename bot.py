@@ -12,6 +12,8 @@ import json
 import os
 import sys
 import time
+from runtime_control import entries_paused, record_monitor_pass
+from exit_rules import normal_target
 from concurrent.futures import ThreadPoolExecutor, wait
 
 import numpy as np
@@ -675,7 +677,7 @@ def _normal_tp_margin(pos, price, r):
         return None
     lev = pos.get("leverage", 1) or 1
     margin = (price / pos["entry"] - 1) * 100 * pos["side"] * lev
-    return tgt if margin >= tgt else None
+    return tgt if margin >= tgt - 1e-9 else None
 
 
 def _normal_stop_label(r):
@@ -703,6 +705,8 @@ def _safe_close(t, symbol, pos, reason, price, state):
     try:
         if t.force_close(symbol):
             price = t.exit_fill_price(symbol, int(pos.get("open_epoch", 0) * 1000), pos["side"], intent["initial_qty"])
+            if pos.get("tp_placed") and t.take_profit_filled(symbol, int(pos.get("open_epoch", 0) * 1000), pos["side"]):
+                reason = "special TP (exchange)" if pos.get("special") else "normal TP (exchange)"
             pos["qty"] = 0
             pos["stop_placed"] = False
             pos["protection_status"] = "flat"
@@ -743,6 +747,8 @@ def _safe_close(t, symbol, pos, reason, price, state):
 
 
 def _entry_safety_ok(t, state):
+    if entries_paused():
+        return False
     if any(p.get("close_intent") or p.get("execution_uncertain") or not p.get("stop_placed", False)
            or p.get("protection_status") in {"missing", "terminal", "unknown"} for p in state.values()):
         return False
@@ -784,7 +790,55 @@ def _check_protection(t, sym, pos, r, state):
     save_state(state)
 
 
+def _target_price(pos, r):
+    if pos.get("special"):
+        lev = pos.get("leverage", 1) or 1
+        margin = pos.get("target_margin", pos.get("target_pct", 20) * lev)
+        return pos["entry"] * (1 + pos["side"] * margin / lev / 100) if margin > 0 else None
+    if not pos.get("news"):
+        return normal_target(pos, r)
+    return None
+
+
+def _maintain_native_target(t, r, state):
+    # At most one position per pass, AFTER all urgent software exits. Never cancel its SL.
+    for sym, pos in list(state.items()):
+        target = _target_price(pos, r)
+        if (target is None or pos.get("close_intent") or not pos.get("stop_placed")
+                or time.time() - pos.get("tp_checked_at", 0) < 60):
+            continue
+        pos["tp_checked_at"] = time.time()
+        try:
+            amount, _ = t._position_amt_entry(sym)
+            if amount == 0:
+                _safe_close(t, sym, pos, "closed on exchange", pos["entry"], state)
+                return
+            if amount * pos["side"] < 0:
+                raise ValueError("Exchange position side differs from tracked side")
+            result = t.place_stops(sym, pos["side"], target, None)
+            status = result.get("TAKE_PROFIT_MARKET", "unverified")
+        except Exception as exc:
+            status = f"failed: {exc}"
+        pos["tp_placed"] = status == "placed"
+        pos["tp_status"] = status
+        if not pos["tp_placed"] and time.time() - pos.get("tp_alert_at", 0) >= 300:
+            note(f"{sym}: native take-profit backstop {status}; software exits remain active.")
+            pos["tp_alert_at"] = time.time()
+        save_state(state)
+        return
+
+
 def watch_positions(t, r, state):
+    started = time.time()
+    _watch_positions(t, r, state)
+    _maintain_native_target(t, r, state)
+    try:
+        record_monitor_pass(started, len(state))
+    except OSError as exc:
+        log(f"Exit monitor heartbeat write failed: {exc}")
+
+
+def _watch_positions(t, r, state):
     """FAST loop (runs every second): live prices + trailing maths only.
     No downloads, no backtests. One API call covers every open trade.
     This is what closes a winner the moment it turns, instead of ~2.5 min later."""
@@ -1065,8 +1119,11 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME, candidate=None):
                                  "expected_return": round(ret, 1), "confirmations": conf,
                                  "stop_placed": False}
                 save_state(state)
-                stops = t.place_stops(symbol, sig, None, sl)
+                stops = t.place_stops(symbol, sig, _target_price(state[symbol], r), sl)
                 state[symbol]["stop_placed"] = stops.get("STOP_MARKET") == "placed"
+                state[symbol]["tp_placed"] = stops.get("TAKE_PROFIT_MARKET") == "placed"
+                state[symbol]["tp_status"] = stops.get("TAKE_PROFIT_MARKET", "not configured")
+                state[symbol]["tp_checked_at"] = time.time()
                 save_state(state)
                 RECENT_OPENS.append(time.time())
                 _save_reentry()
@@ -1334,8 +1391,11 @@ def _open_special_trade(t, symbol, direction, usdt, r, state, reason, gainer=Fal
                 "size_original": size,
             })
         save_state(state)
-        stops = t.place_stops(symbol, direction, None, sl)
+        stops = t.place_stops(symbol, direction, _target_price(state[symbol], r), sl)
         state[symbol]["stop_placed"] = stops.get("STOP_MARKET") == "placed"
+        state[symbol]["tp_placed"] = stops.get("TAKE_PROFIT_MARKET") == "placed"
+        state[symbol]["tp_status"] = stops.get("TAKE_PROFIT_MARKET", "unverified")
+        state[symbol]["tp_checked_at"] = time.time()
         save_state(state)
         RECENT_OPENS.append(time.time())
         _save_reentry()
@@ -1442,7 +1502,7 @@ def _special_manage_stop(t, symbol, pos, price, r, state):
 
     The stop is ENFORCED IN-LOOP — the bot closes the trade itself the moment price crosses the rung.
     This is the fix for the old bug: a cancel/replace of an exchange order could silently fail and
-    leave the position unprotected. Each new rung is ALSO pushed to the exchange as an offline backstop."""
+    leave the position unprotected. The original exchange hard stop remains the offline backstop."""
     if pos.get("close_intent"):
         return _safe_close(t, symbol, pos, pos["close_intent"]["reason"], price, state)
     lev = pos.get("leverage", 1)
@@ -1458,7 +1518,7 @@ def _special_manage_stop(t, symbol, pos, price, r, state):
     #     expectancy-neutral but ~20% less volatile, so it compounds better and roughly doubles the
     #     win rate (round-trips that used to end at break-even now end positive). Specials skip this.
     if (pos.get("gainer") and not pos.get("partial_done") and not pos.get("execution_uncertain")
-            and margin >= float(pos.get("partial_at", 25.0))):
+            and margin >= float(pos.get("partial_at", 25.0)) - 1e-9):
         frac = float(pos.get("partial_frac", 0.5))
         try:
             if pos.get("partial_remaining") is not None and pos.get("qty"):
@@ -1482,7 +1542,7 @@ def _special_manage_stop(t, symbol, pos, price, r, state):
             save_state(state)
             log(f"GAINER {symbol}: partial close failed ({e}) — will retry next cycle")
     # 1) full take-profit at +100% of margin
-    if margin >= target_margin:
+    if margin >= target_margin - 1e-9:
         if _safe_close(t, symbol, pos, f"special TP +{target_margin:.0f}% margin", price, state):
             log(f"SPECIAL {symbol}: +{margin:.0f}% margin hit -> closed 100% of the trade")
             return True
@@ -1491,7 +1551,7 @@ def _special_manage_stop(t, symbol, pos, price, r, state):
     ladder = r.get("special_stop_ladder", [[25, 0], [50, 25], [75, 50]])
     stop_margin, rung = None, 0
     for i, (trig, sl) in enumerate(ladder, start=1):
-        if peak >= trig:
+        if peak >= trig - 1e-9:
             stop_margin, rung = sl, i
     # 3) a NEW rung reached -> the ladder floor is enforced IN-LOOP (section 4) by a reduceOnly market
     #    close. We deliberately do NOT move the exchange stop each rung: replacing a closePosition stop
@@ -1534,7 +1594,7 @@ def _special_manage_stop(t, symbol, pos, price, r, state):
     #    to liquidation again (the TSTUSDT -99% bug). Runs every 1s in the fast watcher.
     hard = r.get("gainer_stop_margin_pct", 20.0) if pos.get("gainer") else r.get("special_stop_margin_pct", 20.0)
     floor = stop_margin if rung > 0 else -hard
-    if margin <= floor:
+    if margin <= floor + 1e-9:
         lbl = f"+{floor:.0f}% margin (ladder)" if rung > 0 else f"-{hard:.0f}% margin (hard floor)"
         if _safe_close(t, symbol, pos, f"special stop {lbl}", price, state):
             log(f"SPECIAL {symbol}: fell to {margin:+.0f}% margin (<= {floor:+.0f}%) -> closed IN-LOOP ({lbl})")
@@ -1821,20 +1881,23 @@ def run_auto(capital, max_coins=None):
                 log(f"reconcile pass failed: {e}")
             # 1) manage every open position (regular + special) — isolate each coin
             for sym in list(state.keys()):
+                pos = state.get(sym)
+                if pos is None:
+                    continue  # The fast watcher may have closed it during the previous step.
                 try:
-                    step(t, sym, nominal, r, state, state[sym].get("timeframe", "4h"))
+                    step(t, sym, nominal, r, state, pos.get("timeframe", "4h"))
                 except Exception as e:
                     log(f"manage {sym} skipped this cycle: {e}")
             _orphan_sweep(t, state)                 # Fix #4: close exchange positions the bot isn't tracking
             # 2) SPECIAL trades FIRST — priority claim on the capital (5-10x, -20% margin stop)
-            if r.get("special_enabled", True):
+            if not entries_paused() and r.get("special_enabled", True):
                 try:
                     _do_special_trades(t, r, state, cap_now, seen_special, total_cap)
                 except Exception as e:
                     log(f"special check failed: {e}")
             # 2b) GAINER trades — top-10 24h-gainers crossings, confirmed by a 4h OI build.
             #     Evaluated once per closed 15m bar (NOT every cycle) and funded like specials.
-            if r.get("gainer_enabled", True):
+            if not entries_paused() and r.get("gainer_enabled", True):
                 try:
                     _do_gainer_trades(t, r, state, cap_now, total_cap)
                 except Exception as e:
@@ -1846,6 +1909,8 @@ def run_auto(capital, max_coins=None):
             resting = time.time() - LAST_NORMAL_CLOSE[0] < rest_s
             regular = sum(1 for v in state.values() if not v.get("news") and not v.get("special"))
             slots = min(reg_slots - regular, total_cap - len(state))
+            if entries_paused():
+                slots = 0
             if slots > 0 and resting:
                 left = int(rest_s - (time.time() - LAST_NORMAL_CLOSE[0]))
                 log(f"resting {left}s after the last trade close before scanning for a new normal trade")
@@ -1887,7 +1952,7 @@ def run_auto(capital, max_coins=None):
                     if pick["symbol"] in state:
                         slots -= 1
             # 4) NEWS trades — DISABLED (news_enabled=false). Kept for completeness only.
-            if r.get("news_enabled", False):
+            if not entries_paused() and r.get("news_enabled", False):
                 _do_news_trades(t, r, state, nominal, seen_news, total_cap)
         except guards.RiskError as e:
             log(f"BLOCKED by safety rule: {e}")
@@ -1918,7 +1983,8 @@ def run_bot(symbol, usdt, timeframe=TIMEFRAME):
 
     while True:
         try:
-            step(t, symbol, usdt, rules(), state, timeframe)
+            r = rules()
+            step(t, symbol, usdt, r, state, timeframe)
         except guards.RiskError as e:
             log(f"BLOCKED by safety rule: {e}")
         except Exception as e:

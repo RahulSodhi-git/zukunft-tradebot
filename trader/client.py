@@ -641,6 +641,30 @@ class BinanceTrader:
             errors.append(str(exc))
         return {"status": "unknown" if errors else "missing", "reason": "; ".join(errors) or "No active stop"}
 
+    def take_profit_filled(self, symbol, opened_ms, side):
+        """Identify an executed native TP, not merely a triggered/rejected conditional."""
+        close_side = "SELL" if side > 0 else "BUY"
+        try:
+            rows = self.fut.futures_get_all_algo_orders(symbol=symbol.upper(), limit=100)
+            for order in rows:
+                if (order.get("symbol") == symbol.upper() and order.get("side") == close_side
+                        and order.get("orderType") == "TAKE_PROFIT_MARKET"
+                        and str(order.get("closePosition")).lower() == "true"
+                        and int(order.get("createTime", 0)) >= opened_ms - 5000
+                        and order.get("algoStatus") == "FINISHED" and order.get("actualOrderId")):
+                    child = self.fut.futures_get_order(symbol=symbol.upper(), orderId=order["actualOrderId"])
+                    if child.get("status") == "FILLED":
+                        return True
+        except Exception:
+            pass
+        try:
+            rows = self.fut.futures_get_all_orders(symbol=symbol.upper(), startTime=opened_ms, limit=100)
+            return any(o.get("side") == close_side and o.get("type") == "TAKE_PROFIT_MARKET"
+                       and str(o.get("closePosition")).lower() == "true" and o.get("status") == "FILLED"
+                       for o in rows)
+        except Exception:
+            return False
+
     def exit_fill_price(self, symbol, opened_ms, side, quantity=None):
         """VWAP of the latest closing fills covering the remaining tracked quantity."""
         rows = self.fut.futures_account_trades(symbol=symbol.upper(), startTime=int(opened_ms), limit=1000)

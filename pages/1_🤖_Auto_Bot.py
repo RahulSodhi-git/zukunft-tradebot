@@ -2,7 +2,6 @@
 activity feed, performance. Suggestions auto-update from the bot's own scan (no button)."""
 import json
 import os
-import signal
 import subprocess
 import sys
 import time
@@ -12,6 +11,8 @@ import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 from ui_theme import dashboard_theme
+from runtime_control import (CONTROL_FILE, MONITOR_FILE, entries_paused,
+                             set_entries_paused, monitor_is_fresh)
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
@@ -120,16 +121,6 @@ def running_pid():
         return None
 
 
-def stop_pid(pid):
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
-    else:
-        try:
-            os.kill(int(pid), signal.SIGTERM)
-        except Exception:
-            pass
-
-
 IS_SVC = os.name != "nt"   # on the VM the bot is the 'vivek-bot' systemd service; locally, a subprocess
 
 
@@ -155,7 +146,7 @@ if PIN:
     if can_trade:
         st.sidebar.success("Trading unlocked")
     else:
-        st.sidebar.info("Enter PIN to enable Start/Stop")
+        st.sidebar.info("Enter PIN to enable trading controls")
 else:
     st.sidebar.warning("No BOT_UI_PIN in .env — set one before using ngrok!")
 
@@ -167,23 +158,27 @@ except Exception:
     max_coins = 10
 c3, c4 = st.columns(2)
 running = bot_is_running()
+paused = entries_paused(ROOT / CONTROL_FILE)
 if can_trade and not running and c3.button("▶ Start", type="primary", use_container_width=True):
     if IS_SVC:                              # start the auto-restart service (survives dashboard restarts)
-        subprocess.run(["sudo", "systemctl", "start", "vivek-bot"], capture_output=True)
+        result = subprocess.run(["sudo", "systemctl", "start", "vivek-bot"], capture_output=True)
+        if result.returncode:
+            st.error("Exit monitor could not be started. Server attention required.")
+            st.stop()
     else:                                  # local dev fallback (capital comes from live balance in-bot)
         with open(LOG, "a") as f:
             subprocess.Popen([sys.executable, "bot.py", "auto", "1000"],
                              cwd=str(ROOT), stdout=f, stderr=f)
     st.rerun()
-if running and c4.button("⏹ Stop", use_container_width=True):
-    if IS_SVC:
-        subprocess.run(["sudo", "systemctl", "stop", "vivek-bot"], capture_output=True)
+if can_trade and c4.button("Resume Entries" if paused else "Pause Entries",
+                          icon=":material/play_arrow:" if paused else ":material/pause:",
+                          disabled=paused and not running, use_container_width=True):
+    try:
+        set_entries_paused(not paused, authorized=can_trade, path=ROOT / CONTROL_FILE)
+    except OSError as exc:
+        st.error(f"Entry control could not be saved: {exc}")
     else:
-        p = running_pid()
-        if p:
-            stop_pid(p)
-        PID.unlink(missing_ok=True)
-    st.rerun()
+        st.rerun()
 
 # ---------- manual: push ALL data to the tardebotdata GitHub repo, then refresh ----------
 if can_trade and st.button("⬇️ Push all data to GitHub", use_container_width=True,
@@ -251,6 +246,15 @@ def dashboard():
             state = json.load(open(STATE))
         except Exception:
             pass
+    if state or positions:
+        if not run:
+            st.error("EXIT MONITOR STOPPED: open positions are not being watched. "
+                     "Software ladders are inactive. Start the bot immediately.")
+        elif not monitor_is_fresh(ROOT / MONITOR_FILE):
+            st.error("EXIT MONITOR STALE: no completed check in the last 30 seconds. "
+                     "Ladder protection cannot be confirmed; server attention required.")
+    if entries_paused(ROOT / CONTROL_FILE):
+        st.info("New entries paused. " + ("Exit monitor running." if run else "Exit monitor stopped."))
     for symbol, pos in state.items():
         pending = pos.get("close_intent")
         if pending:
@@ -260,6 +264,10 @@ def dashboard():
                      f"attempts: {pending.get('attempts', 0)}. "
                      f"{pending.get('last_error', pending.get('reason', ''))} "
                      + ("Manual attention required." if pending.get('manual_attention') else ""))
+        if pos.get("tp_status") and not pos.get("tp_placed"):
+            if pos["tp_status"] != "not configured":
+                st.warning(f"{symbol}: native take-profit {pos['tp_status']}. "
+                           "Profit target currently depends on the running exit monitor.")
     rules = {}
     try:
         rules = json.load(open(ROOT / "risk_rules.json"))

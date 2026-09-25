@@ -34,5 +34,7 @@ reentry_state.json
 pending_entries_*.json
 *.json.tmp
 close_requests.json
+entry_control.json
+exit_monitor_status.json
 account_status.json
 *_backup_*
