@@ -10,6 +10,26 @@ from exit_rules import normal_floor_pct
 HISTORY = 500
 WARMUP = 200
 
+CONFIRMATION_FAMILIES = {
+    "MA": ("SMA Cross (50/200)", "EMA Cross (20/50)", "EMA Fast (9/21)", "Price vs 200 EMA"),
+    "Momentum": ("MACD (12/26/9)", "Momentum (ROC-14)", "TRIX (15,9)", "Awesome Oscillator"),
+    "Breakout": ("Bollinger Breakout", "Keltner Breakout", "Donchian + ADX Breakout", "ATR Volatility Breakout"),
+    "Trend": ("Parabolic SAR", "Supertrend (10,3)", "Supertrend Fusion"),
+    "Reversion": ("RSI Mean-Reversion", "Bollinger Mean-Reversion", "Williams %R (14)"),
+}
+
+
+def confirming_families(votes, side):
+    """Each family's active majority gets one vote; ties and flat signals do not confirm."""
+    if side not in (-1, 1):
+        return []
+    return [family for family, names in CONFIRMATION_FAMILIES.items()
+            if side * sum(votes.get(name, 0) for name in names) > 0]
+
+
+def normal_families_ok(best, rules):
+    return best.get("confirmation_families", 0) >= int(rules.get("normal_min_confirmation_families", 0))
+
 
 def strategy_score(net, trades, win):
     return net * (0.5 + 0.5 * min(trades / 40, 1.0)) * (win / 100 + 0.5)
@@ -53,6 +73,8 @@ def pick_best_strategy(df, min_trades=20, max_return=100000, exclude=None, rules
     aliases = {"Z-Score Mean-Reversion": "Bollinger Mean-Reversion"}
     best["confirmations"] = len({aliases.get(name, name) for name, value in sigs.items()
                                  if value == best["signal"] and value != 0})
+    best["confirmation_family_names"] = confirming_families(sigs, best["signal"])
+    best["confirmation_families"] = len(best["confirmation_family_names"])
     return best
 
 

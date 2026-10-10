@@ -21,7 +21,7 @@ import numpy as np
 from data import get_ohlcv, crypto_perp_symbols
 from indicators import adx
 from strategies import STRATEGIES
-from signals import pick_best_strategy, latest_signal, auto_tp_sl, auto_leverage, higher_tf_trend, HISTORY
+from signals import pick_best_strategy, latest_signal, auto_tp_sl, auto_leverage, higher_tf_trend, normal_families_ok, HISTORY
 
 _HIGHER_TF = {"1m": "15m", "3m": "1h", "5m": "1h", "15m": "4h", "30m": "4h", "1h": "4h",
               "2h": "1d", "4h": "1d", "6h": "1d", "8h": "1d", "12h": "1d", "1d": "1w", "3d": "1w", "1w": "1M"}
@@ -415,6 +415,20 @@ def _btc_24h_change(r):
     except Exception as e:
         log(f"BTC 24h fetch failed: {e}")
         return None                                            # expired values cannot confirm a regime
+
+
+def _normal_short_btc_ok(r, side, fresh=False):
+    """Normal shorts need a valid non-positive rolling BTC return; longs are unchanged."""
+    if side >= 0 or not r.get("normal_short_btc24_filter", False):
+        return True
+    pct = _btc_24h_change({**r, "btc24_cache_seconds": 0} if fresh else r)
+    if pct is None or not np.isfinite(pct):
+        log("normal SHORT: BTC 24h unavailable -> fail-closed skip")
+        return False
+    if pct > 0:
+        log(f"normal SHORT: BTC 24h {pct:+.2f}% > 0% -> skip")
+        return False
+    return True
 
 
 def _btc_regime_ok(r, kind):
@@ -1029,6 +1043,12 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME, candidate=None):
                      f"{'long' if sig > 0 else 'short'}, but only {conf} strategies agreed "
                      f"(needs at least {need}).")
             else:
+                if not normal_families_ok(best, r):
+                    log(f"{symbol}: {name} has {best.get('confirmation_families', 0)} confirming families "
+                        f"(need {r.get('normal_min_confirmation_families', 0)}) -> skip")
+                    return
+                if not _read_with_watch(t, r, state, _normal_short_btc_ok, r, sig):
+                    return
                 # --- PER-STRATEGY normal filter (config-driven): stop losers, gate some behind
                 #     BTC's rolling-24h regime, leave the rest always-on. See _normal_strategy_policy. ---
                 pol = _normal_strategy_policy(name, r)
@@ -1104,6 +1124,9 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME, candidate=None):
                 guards.check_order(symbol, usdt, leverage)
                 _, sl, _, slp = auto_tp_sl(df, sig, price, r, leverage)
                 _read_with_watch(t, r, state, _entry_liquidity, t, symbol, sig, usdt, leverage, r)
+                # Recheck the BTC gate after slow entry reads, before submitting any order.
+                if not _read_with_watch(t, r, state, _normal_short_btc_ok, r, sig, fresh=True):
+                    return
                 if (not _entry_safety_ok(t, state) or symbol in state or _on_cooldown(symbol, r) or not _can_open_now(r)
                         or time.time() - LAST_NORMAL_CLOSE[0] < r.get("rest_after_close_min", 5) * 60):
                     return
@@ -1117,6 +1140,8 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME, candidate=None):
                                  "leverage": leverage, "size": size, "open_time": time.strftime("%Y-%m-%d %H:%M"),
                                  "open_epoch": time.time(),
                                  "expected_return": round(ret, 1), "confirmations": conf,
+                                 "confirmation_families": best.get("confirmation_families", 0),
+                                 "confirmation_family_names": best.get("confirmation_family_names", []),
                                  "stop_placed": False}
                 save_state(state)
                 stops = t.place_stops(symbol, sig, _target_price(state[symbol], r), sl)
@@ -1134,7 +1159,8 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME, candidate=None):
                 _exit_txt = (f"ladder {', '.join(f'+{a:g}->' + ('BE' if b == 0 else f'+{b:g}') for a, b in _lad)}"
                              f" | TP +{_tgt:g}% margin" if _ladder_on else f"trailing {slp}%")
                 log(f"OPEN {symbol} {'LONG' if sig > 0 else 'SHORT'} {size}USDT{cap_note} {leverage}x(auto) "
-                    f"via {name} (+{ret:.0f}%, {ntr} trades, {conf} agree) | entry {entry:.4f} "
+                    f"via {name} (+{ret:.0f}%, {ntr} trades, {conf} agree, "
+                    f"{best.get('confirmation_families', 0)} families) | entry {entry:.4f} "
                     f"SL {sl:.4f}(-{slp}%) | {_exit_txt} | stops: {stops}")
                 _exit_note = ((f"As profit grows the stop ladders up: "
                                f"{', '.join(f'+{a:g}% -> ' + ('break-even' if b == 0 else f'+{b:g}%') for a, b in _lad)} "

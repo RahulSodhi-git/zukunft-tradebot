@@ -9,7 +9,7 @@ from data import get_ohlcv
 from indicators import adx
 from strategies import STRATEGIES
 from backtest import run
-from signals import auto_leverage, pick_best_strategy, strategy_score, HISTORY
+from signals import auto_leverage, pick_best_strategy, strategy_score, normal_families_ok, HISTORY
 
 # Curated liquid universe (Option A) — fast to scan, sensible to trade.
 UNIVERSE = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT",
@@ -81,6 +81,8 @@ def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005,
         trend = higher_tf_trend(dfh) if dfh is not None else 0
 
         chosen = pick_best_strategy(dft, min_trades, max_return, exclude_strategies, rules, fee)
+        if chosen and not normal_families_ok(chosen, rules):
+            continue
         best = None
         if chosen:
             r = chosen["backtest"]
@@ -89,7 +91,9 @@ def scan_and_rank(coins=None, timeframes=TIMEFRAMES, min_trades=20, fee=0.0005,
                     "gross": round(r["gross_return_pct"], 1), "fees": r["fees_pct"],
                     "trades": r["trades"], "win": round(r["win_rate"]),
                     "dd": round(r["max_dd"], 1), "score": chosen["score"],
-                    "confirmations": chosen["confirmations"], "signal_bar": str(dft["time"].iloc[-1])}
+                    "confirmations": chosen["confirmations"],
+                    "confirmation_families": chosen.get("confirmation_families", 0),
+                    "signal_bar": str(dft["time"].iloc[-1])}
         if best is None:
             continue
         # TREND FILTER: skip any trade that fights the daily trend

@@ -9,6 +9,8 @@
 
   "min_trades_for_strategy": 20,
   "min_confirmations": 3,
+  "normal_min_confirmation_families": 2,
+  "normal_short_btc24_filter": true,
   "min_adx": 30,
   "scan_coin_limit": 0,
   "losses_before_ban": 2,
