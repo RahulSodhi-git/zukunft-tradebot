@@ -417,7 +417,7 @@ def _btc_24h_change(r):
         return None                                            # expired values cannot confirm a regime
 
 
-def _normal_short_btc_ok(r, side, fresh=False):
+def _normal_short_btc_ok(r, side, fresh=False, strategy=None):
     """Normal shorts need a valid non-positive rolling BTC return; longs are unchanged."""
     if side >= 0 or not r.get("normal_short_btc24_filter", False):
         return True
@@ -427,6 +427,10 @@ def _normal_short_btc_ok(r, side, fresh=False):
         return False
     if pct > 0:
         log(f"normal SHORT: BTC 24h {pct:+.2f}% > 0% -> skip")
+        return False
+    if (fresh and strategy and _normal_strategy_policy(strategy, r) == "btc24"
+            and pct < float(r.get("normal_strategy_btc24_min_pct", 0.0))):
+        log(f"normal SHORT: {strategy} existing BTC gate is no longer satisfied -> skip")
         return False
     return True
 
@@ -1125,7 +1129,7 @@ def step(t, symbol, usdt, r, state, timeframe=TIMEFRAME, candidate=None):
                 _, sl, _, slp = auto_tp_sl(df, sig, price, r, leverage)
                 _read_with_watch(t, r, state, _entry_liquidity, t, symbol, sig, usdt, leverage, r)
                 # Recheck the BTC gate after slow entry reads, before submitting any order.
-                if not _read_with_watch(t, r, state, _normal_short_btc_ok, r, sig, fresh=True):
+                if not _read_with_watch(t, r, state, _normal_short_btc_ok, r, sig, fresh=True, strategy=name):
                     return
                 if (not _entry_safety_ok(t, state) or symbol in state or _on_cooldown(symbol, r) or not _can_open_now(r)
                         or time.time() - LAST_NORMAL_CLOSE[0] < r.get("rest_after_close_min", 5) * 60):

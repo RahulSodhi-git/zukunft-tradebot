@@ -149,6 +149,19 @@ class NormalEntryFilterTests(unittest.TestCase):
         bot.step(trader, "TESTUSDT", 100, self.rules, {}, candidate=candidate)
         trader.futures_market_order.assert_not_called()
 
+    def test_fresh_short_check_preserves_existing_strategy_btc_gate(self):
+        rules = {**self.rules, "normal_strategy_filters": {"Parabolic SAR": "btc24"},
+                 "normal_strategy_btc24_min_pct": 0}
+        for pct, allowed in [(-0.1, False), (0, True), (0.1, False)]:
+            with patch.object(bot, "_btc_24h_change", return_value=pct):
+                self.assertEqual(bot._normal_short_btc_ok(rules, -1, fresh=True,
+                                                         strategy="Parabolic SAR"), allowed)
+        trader, best = self.entry_context(side=-1)
+        best["name"] = "Parabolic SAR"
+        with patch.object(bot, "_btc_24h_change", side_effect=[0, 0, -0.1]):
+            bot.step(trader, "TESTUSDT", 100, rules, {})
+        trader.futures_market_order.assert_not_called()
+
     def test_existing_short_exit_is_not_blocked(self):
         trader, _ = self.entry_context(side=-1, btc=1, families=0)
         trader.futures_price.return_value = 80
