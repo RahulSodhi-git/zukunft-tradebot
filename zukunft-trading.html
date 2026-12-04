@@ -616,13 +616,13 @@
     <div class="wrap">
       <div class="sec-head center reveal">
         <p class="kicker">Pricing</p>
-        <h2 class="h2">One clear plan. Full Pro access.</h2>
-        <p class="lead">Create your verified account, activate Pro, then connect Binance Futures and your trading capital.</p>
+        <h2 class="h2">Choose Demo or Live. No payment step.</h2>
+        <p class="lead">Choose a 7-day simulated Demo or a Live account. Connect both APIs to prepare your own bot workspace.</p>
       </div>
       <div class="prices">
         <div class="plan reveal">
-          <h3>Pro Live</h3>
-          <div class="price">$100<small> one time</small></div>
+          <h3>Demo or Live</h3>
+          <div class="price">Your choice<small> no activation payment</small></div><p>Demo: seven days with simulated funds and automatic expiry/data cleanup. Live: your real Binance account, activated without a payment gateway.</p>
           <div class="compare">
             <div class="compare-row"><span class="mark yes">&#10003;</span><span><b>Account</b>Live Binance connection</span></div>
             <div class="compare-row"><span class="mark yes">&#10003;</span><span><b>API access</b>Trade-only Binance API key</span></div>
@@ -631,7 +631,7 @@
             <div class="compare-row"><span class="mark yes">&#10003;</span><span><b>Trading view</b>Track activity and performance</span></div>
             <div class="compare-row"><span class="mark yes">&#10003;</span><span><b>Live trading</b>Auto execution and 24/7 support</span></div>
           </div>
-          <a class="btn btn-primary" href="account.html" target="_blank" rel="noopener">Activate Pro</a>
+          <a class="btn btn-primary" href="account.html" target="_blank" rel="noopener">Choose your account</a>
         </div>
       </div>
     </div>
@@ -645,12 +645,12 @@
         <div class="faq-col">
           <details class="reveal"><summary>Do I need trading experience? <span class="plus">+</span></summary><p>No. The bot handles execution after setup. You only create the account, connect Binance, set the amount, and monitor results.</p></details>
           <details class="reveal"><summary>Can I stop it anytime? <span class="plus">+</span></summary><p>Yes. You can stop the bot whenever you want from your account dashboard.</p></details>
-          <details class="reveal"><summary>What happens after signup? <span class="plus">+</span></summary><p>After email and phone verification, log in, complete the one-time $100 Pro activation, then connect Binance Futures and Coinalyze.</p></details>
+          <details class="reveal"><summary>What happens after signup? <span class="plus">+</span></summary><p>Choose Demo or Live, verify your email, then connect Binance and Coinalyze. No payment step.</p></details>
         </div>
         <div class="faq-col">
           <details class="reveal"><summary>Is my money safe? <span class="plus">+</span></summary><p>Your funds stay inside your Binance account. Zukunft uses trade-only API access and cannot withdraw funds.</p></details>
           <details class="reveal"><summary>How do I connect Binance? <span class="plus">+</span></summary><p>Create a trade-only API key in Binance API Management, then paste the API key and secret into your Zukunft account.</p></details>
-          <details class="reveal"><summary>Still need help? <span class="plus">+</span></summary><p>Our chatbot can help with signup, payment, Binance API setup, and Pro activation.</p></details>
+          <details class="reveal"><summary>Still need help? <span class="plus">+</span></summary><p>Our chatbot can help with Demo and Live signup, Binance API setup and account connections.</p></details>
         </div>
       </div>
     </div>
@@ -677,7 +677,7 @@
         </div>
         <div class="info-panel reveal" id="contact">
           <h3>Contact</h3>
-          <p>Questions about signup, payment, Binance API setup, Pro activation or collaboration? Send us a short message.</p>
+          <p>Questions about Demo and Live signup, Binance API setup and account connections or collaboration? Send us a short message.</p>
           <form class="contact-form" id="contactForm">
             <input id="contactName" name="name" autocomplete="name" placeholder="Name" required>
             <input id="contactEmail" name="email" type="email" autocomplete="email" placeholder="Email" required>
@@ -747,7 +747,7 @@
           </div>
           <div class="auth-actions"><button class="btn btn-primary" type="button" id="verifySignup">Verify and continue</button></div>
         </div>
-        <div class="success-box" id="signupSuccess">Account verified. Next step: payment gateway, then API key entry and capital setup.</div>
+        <div class="success-box" id="signupSuccess">Account verified. Connect both APIs and your bot workspace is prepared automatically.</div>
       </form>
 
       <form class="auth-pane" id="loginPane">
@@ -781,10 +781,10 @@
       <button class="chat-close" id="chatClose" type="button" aria-label="Close chat">x</button>
     </div>
     <div class="chat-body" id="chatBody" aria-live="polite">
-      <div class="chat-msg bot">Hi. I can help with account signup, payment, Binance API setup, Pro activation, and support questions.</div>
+      <div class="chat-msg bot">Hi. I can help with account Demo and Live signup, Binance API setup and account connections, and support questions.</div>
       <div class="chat-quick">
         <button class="chat-chip" type="button" data-chat-reply="How do I connect Binance?">Connect Binance</button>
-        <button class="chat-chip" type="button" data-chat-reply="How does Pro payment work?">Pro payment</button>
+        <button class="chat-chip" type="button" data-chat-reply="How do Demo and Live accounts work?">Demo or Live</button>
         <button class="chat-chip" type="button" data-chat-reply="I want to create an account.">Create account</button>
       </div>
     </div>
@@ -838,7 +838,7 @@
   <div class="legal-notes" aria-label="Legal information">
     <section class="legal-note" id="privacy">
       <h3>Privacy Policy</h3>
-      <p>We collect account details only to create accounts, verify access, provide support, and operate the client portal. API keys are not stored on the website.</p>
+      <p>We collect account details only to create accounts, verify access, provide support, and operate the client portal. API keys are saved encrypted for the customer worker and never returned to the browser. Demo access expires after seven days; application records are removed automatically. Provider backups follow their retention policies.</p>
     </section>
     <section class="legal-note" id="terms">
       <h3>Terms</h3>
@@ -1222,11 +1222,11 @@
   }
   function botReply(text){
     var lower=text.toLowerCase();
-    var reply='Thanks. The assistant can guide signup, secure payment, Binance trade-only API setup, Pro activation, and dashboard questions. A live chatbot connection can be added next.';
+    var reply='Thanks. The assistant can guide signup, Demo and Live access, Binance API setup and account connections, and dashboard questions. A live chatbot connection can be added next.';
     if(lower.indexOf('binance')>-1||lower.indexOf('api')>-1)reply='To connect Binance: open Binance API Management, create an API key, keep withdrawal disabled, enable trade-only access, then paste the key and secret inside your Zukunft account.';
-    if(lower.indexOf('payment')>-1||lower.indexOf('subscribe')>-1)reply='After account and OTP verification, log in and activate Pro with a one-time $100 payment through secure PayPal Checkout. Bot setup unlocks after payment.';
+    if(lower.indexOf('payment')>-1||lower.indexOf('subscribe')>-1)reply='No payment is required. Choose Demo or Live, verify your email and connect your APIs.';
     if(lower.indexOf('account')>-1||lower.indexOf('signup')>-1||lower.indexOf('login')>-1)reply='Use Account Signup / Login to create your account, verify email and phone, then continue to Binance API setup.';
-    if(lower.indexOf('price')>-1||lower.indexOf('pro')>-1||lower.indexOf('$')>-1)reply='Pro is $100 per month for live Binance connection, one bot per account, full dashboard access, automatic execution, and setup support.';
+    if(lower.indexOf('price')>-1||lower.indexOf('pro')>-1||lower.indexOf('$')>-1)reply='Choose a 7-day Demo with simulated funds or a Live account. No activation payment is required.';
     setMascotMood('thinking',1400);
     setTimeout(function(){addChatMessage(reply,'bot');setMascotMood('happy',2600);},220);
   }

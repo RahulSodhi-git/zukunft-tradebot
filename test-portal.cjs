@@ -1,6 +1,6 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const script=fs.readFileSync('customer.js','utf8');
-function fixture({trading=false,connected=false,capital=null,paid=true,token=true}={}) {
+function fixture({trading=false,connected=false,capital=null,paid=true,token=true,demo=false,expires=null}={}) {
   const html=fs.readFileSync(trading?'trading.html':'portal.html','utf8');
   const ids=[...html.matchAll(/id="([^"]+)"/g)].map(x=>x[1]);
   for(const p of ['binance','coinalyze'])ids.push(...['Status','Form','Save','Change','Cancel','Message'].map(s=>p+s));
@@ -16,7 +16,7 @@ function fixture({trading=false,connected=false,capital=null,paid=true,token=tru
     if(opts.method==='POST'&&path.endsWith('/binance')){state.binanceConnected=true;state.binanceAccount=account;}
     if(opts.method==='POST'&&path.endsWith('/coinalyze'))state.coinalyzeConnected=true;
     if(path==='/bot/overview'&&overviewFailure)return {ok:false,status:503,json:async()=>({error:'Unavailable'})};
-    const data=path==='/me'?{user:{payment_status:paid?'active':'pending',customer_number:'ZT-TEST'}}:path==='/settings/connections'?{connections:{...state}}:path==='/bot/overview'?{bot:{actual_state:'running',provisioning_status:'ready',heartbeat_at:new Date().toISOString(),capital_amount:capital,open_positions:[{coin:'<script>BAD</script>',entry:null,now:1,pnlUsdt:2}],recent_closed_trades:[]}}:{setup:{},note:'Saved'};
+    const data=path==='/me'?{serverTime:new Date().toISOString(),user:{account_type:demo?'starter_demo':'pro_live',demo_expires_at:expires||new Date(Date.now()+604800000).toISOString(),payment_status:paid?'active':'pending',customer_number:'ZT-TEST'}}:path==='/settings/connections'?{connections:{...state}}:path==='/bot/overview'?{bot:{actual_state:'running',provisioning_status:'ready',heartbeat_at:new Date().toISOString(),capital_amount:capital,open_positions:[{coin:'<script>BAD</script>',entry:null,now:1,pnlUsdt:2}],recent_closed_trades:[]}}:{setup:{},note:'Saved'};
     return {ok:true,status:200,json:async()=>data};
   }};
   vm.runInNewContext(script,ctx,{timeout:1000});
@@ -48,7 +48,9 @@ const submit=(f,p)=>f.nodes[p+'Form'].listeners.submit({preventDefault(){}});
   returning.nodes.binanceCancel.listeners.click();assert.equal(returning.nodes.binanceKey.disabled,true);
   returning.nodes.capitalAmount.value='50';await returning.nodes.capitalForm.listeners.submit({preventDefault(){}});assert.ok(returning.nodes.capitalMessage.textContent.includes('100'));assert.ok(!returning.calls.some(x=>x.path==='/onboarding/capital'));
   const missing=fixture({token:false});assert.equal(missing.location.href,'account.html');
-  const unpaid=fixture({paid:false});await settle();assert.equal(unpaid.location.href,'payment.html');assert.equal(unpaid.calls.length,1);
+  const unpaid=fixture({paid:false});await settle();assert.notEqual(unpaid.location.href,'payment.html');assert.ok(unpaid.calls.some(c=>c.path==='/settings/connections'),'No payment gate for Live');
+  const demo=fixture({demo:true});await settle();assert.equal(demo.nodes.trialCountdown.hidden,false);assert.match(demo.nodes.trialCountdown.textContent,/Simulated funds/);assert.match(demo.nodes.pageMessage.textContent,/Testnet keys/);
+  const expired=fixture({demo:true,expires:new Date(Date.now()-1000).toISOString()});await settle();assert.equal(expired.location.href,'account.html');assert.equal(expired.storage.get('ztToken'),undefined);
   const incomplete=fixture({trading:true});await settle();assert.equal(incomplete.location.href,'portal.html');
   for(let i=0;i<1000;i++){const f=fixture({connected:i%2===0});await settle();assert.equal(f.nodes.continue.disabled,i%2!==0);assert.equal(f.storage.get('ztToken'),'TEST_TOKEN');}
   console.log('PASS: API-only setup, independent saves, masking, validation, capital-free progression, Settings replacement and failed-key preservation, payment/session gates, escaped data; 1,000 mocked page lifecycles.');

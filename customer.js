@@ -4,7 +4,7 @@
   const trading = document.body.dataset.page === 'trading';
   const API = window.ZUKUNFT_API_URL || (['localhost', '127.0.0.1'].includes(location.hostname) ? 'http://localhost:5050' : 'https://zukunft-trading-backend.onrender.com');
   const token = localStorage.getItem('ztToken') || localStorage.getItem('zukunftToken');
-  let connections = {}, setup = {}, overviewTimer, sessionActive = true, refreshInFlight = false;
+  let connections = {}, setup = {}, overviewTimer, sessionActive = true, refreshInFlight = false, demoTimer;
   const esc = value => String(value == null ? '—' : value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const number = (value, digits = 2) => value == null || value === '' || !Number.isFinite(Number(value)) ? '—' : Number(value).toLocaleString(undefined, {maximumFractionDigits:digits});
   function message(id, value = '', kind = '') { if ($(id)) { $(id).textContent = value; $(id).className = 'message ' + kind; } }
@@ -20,11 +20,12 @@
     if (text === 'Invalid input') return 'Check that you pasted the service API key and secret, not your Zukunft account ID.';
     return text;
   }
-  function endSession() { sessionActive = false; clearInterval(overviewTimer); localStorage.removeItem('ztToken'); localStorage.removeItem('zukunftToken'); location.href = 'account.html'; }
+  function endSession() { sessionActive = false; clearInterval(overviewTimer); clearInterval(demoTimer); localStorage.removeItem('ztToken'); localStorage.removeItem('zukunftToken'); location.href = 'account.html'; }
   async function api(path, body) {
     const response = await fetch(API + path, {method:body ? 'POST' : 'GET',headers:{'Content-Type':'application/json',Authorization:'Bearer ' + token},body:body ? JSON.stringify(body) : undefined});
     const data = await response.json();
     if (response.status === 401) { endSession(); throw new Error('Please sign in again.'); }
+    if (response.status === 410) { endSession(); throw new Error(data.error || 'Your Demo has expired.'); }
     if (!response.ok) throw new Error(friendly(data.error));
     return data;
   }
@@ -76,7 +77,7 @@
     setup=bot; const heartbeat=Date.parse(bot.heartbeat_at||bot.worker_heartbeat_at||''),fresh=Number.isFinite(heartbeat)&&Date.now()-heartbeat>=0&&Date.now()-heartbeat<90000;
     const state=fresh?(bot.actual_state||'stopped'):'offline'; $('botState').textContent=state==='offline'?'Worker offline':state.charAt(0).toUpperCase()+state.slice(1); $('botState').className='tag'+(state==='running'?' connected':'');
     const ready=fresh&&bot.provisioning_status==='ready'; $('startBot').disabled=!ready; $('pauseBot').disabled=false; $('stopBot').disabled=!ready||(bot.open_positions||[]).length>0;
-    $('workerNote').textContent=ready?'Your customer worker is connected.':Number(bot.capital_amount||0)<100?'Save your trading amount to prepare your customer worker.':!fresh?'Your worker is not connected yet. Trading cannot start.':'Your worker is preparing. Trading cannot start yet.';
+    $('workerNote').textContent=bot.last_error || (ready?'Your customer worker is connected.':Number(bot.capital_amount||0)<100?'Your workspace is prepared automatically. Save a trading amount before starting.':!fresh?'Your worker is not connected yet. Trading cannot start.':'Your worker is preparing. Trading cannot start yet.');
     if(document.activeElement!==$('capitalAmount')&&bot.capital_amount)$('capitalAmount').value=Number(bot.capital_amount).toFixed(2);
     const rows=bot.open_positions||[]; $('openCount').textContent=fresh?rows.length+' currently open':rows.length?'Last saved snapshot · '+rows.length+' positions':'Waiting for live data';
     $('openPositions').innerHTML=rows.length?rows.map(p=>'<article class="position"><div class="position-heading"><div><span class="coin">'+esc(p.coin)+'</span><span class="side">'+esc(p.side)+'</span></div><div class="position-result '+(Number(p.pnlUsdt)<0?'negative':'positive')+'">'+signed(p.marginPct)+'% · '+signed(p.pnlUsdt)+' USDT<small>price '+signed(p.pricePct)+'%</small></div></div><div class="position-details">'+[['Entry',number(p.entry,8)],['Now',number(p.now,8)],['Stop loss',number(p.stoploss,8)],['Leverage',p.leverage==null?'—':number(p.leverage)+'×'],['Margin',p.marginUsed==null?'—':'$'+number(p.marginUsed)],['Open for',age(p.openedAt)]].map(([label,value])=>'<span><small>'+label+'</small>'+esc(value)+'</span>').join('')+'</div></article>').join(''):'<p class="empty">'+(fresh?'No open positions.':'No current exchange data. Waiting for your worker.')+'</p>';
@@ -89,5 +90,5 @@
     $('capitalForm').addEventListener('submit',async event=>{event.preventDefault();const capital=Number($('capitalAmount').value);if(!Number.isFinite(capital)||capital<100){message('capitalMessage','Enter at least 100 USDT.','error');return;}$('saveCapital').disabled=true;try{await api('/onboarding/capital',{capitalAmount:capital});message('capitalMessage','Trading amount saved.','success');await refresh();}catch(error){message('capitalMessage',error.message,'error');}finally{$('saveCapital').disabled=false;}});
     for(const action of ['start','pause','stop'])$(action+'Bot').addEventListener('click',async()=>{const button=$(action+'Bot');button.disabled=true;try{await api('/bot/control',{action});message('controlMessage',action==='start'?'Start requested. Waiting for worker confirmation.':action==='pause'?'Pause requested. Existing positions remain managed.':'Stop requested. Waiting for worker confirmation.');await refresh();}catch(error){message('controlMessage',error.message,'error');}finally{if(action==='pause')button.disabled=false;}});
   }
-  (async()=>{try{const data=await api('/me');if(data.user.payment_status!=='active'){location.href='payment.html';return;}$('accountLabel').textContent=data.user.customer_number||'Active account';await loadConnections();if(trading){if(!isConnected('binance')||!isConnected('coinalyze')){location.href='portal.html';return;}await refresh();overviewTimer=setInterval(refresh,15000);}}catch(error){message('pageMessage',error.message,'error');}})();
+  (async()=>{try{const data=await api('/me'),demo=data.user.account_type==='starter_demo';$('accountLabel').textContent=(demo?'Demo · ':'Live · ')+(data.user.customer_number||'Active account');if(demo){const offset=Date.parse(data.serverTime)-Date.now();const countdown=()=>{const left=Date.parse(data.user.demo_expires_at)-Date.now()-(Number.isFinite(offset)?offset:0);if(!Number.isFinite(left)||left<=0){endSession();return;}$('trialCountdown').hidden=false;$('trialCountdown').textContent='DEMO · Simulated funds only · '+Math.floor(left/86400000)+'d '+Math.floor(left%86400000/3600000)+'h '+Math.floor(left%3600000/60000)+'m '+Math.floor(left%60000/1000)+'s remaining. Stored Demo data is removed after expiry.';};countdown();demoTimer=setInterval(countdown,1000);message('pageMessage','Use Binance Demo/Testnet keys, never live-account keys. Coinalyze uses your normal market-data key.');}await loadConnections();if(trading){if(!isConnected('binance')||!isConnected('coinalyze')){location.href='portal.html';return;}await refresh();overviewTimer=setInterval(refresh,15000);}}catch(error){message('pageMessage',error.message,'error');}})();
 })();
