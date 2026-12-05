@@ -1,6 +1,9 @@
 const fs=require('node:fs'),assert=require('node:assert/strict');
 for(const file of ['account.html','payment.html','index.html','zukunft-trading.html']){
   const html=fs.readFileSync(file,'utf8');let count=0;
+  for(const match of html.matchAll(/<script\b[^>]*src="([^"?]+)(?:\?[^\"]*)?"[^>]*>/g)){
+    if(!/^https?:/.test(match[1])){new Function(fs.readFileSync(match[1],'utf8'));count++;}
+  }
   for(const match of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)){
     if(match[1].trim()){new Function(match[1]);count++;}
   }

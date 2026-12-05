@@ -1,2 +1,6 @@
 preview.cjs
 test-portal.cjs
+test-account.cjs
+test-performance.cjs
+test-server.cjs
+README.md

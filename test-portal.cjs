@@ -6,11 +6,11 @@ function fixture({trading=false,connected=false,capital=null,paid=true,token=tru
   for(const p of ['binance','coinalyze'])ids.push(...['Status','Form','Save','Change','Cancel','Message'].map(s=>p+s));
   ids.push('binanceKey','binanceSecret','coinalyzeKey','binanceAccountInfo');
   const nodes=Object.fromEntries(ids.map(id=>[id,{id,value:'',disabled:false,hidden:id==='settings',textContent:'',innerHTML:'',className:'',placeholder:'',listeners:{},attributes:{},addEventListener(type,fn){this.listeners[type]=fn},setAttribute(k,v){this.attributes[k]=v},focus(){}}]));
-  const calls=[],storage=new Map(token?[['ztToken','TEST_TOKEN']]:[]),location={hostname:'test.invalid',href:''};
+  const events={},calls=[],storage=new Map(token?[['ztToken','TEST_TOKEN']]:[]),location={hostname:'test.invalid',href:''};
   const account={walletBalance:'123.45',availableBalance:'100',canTrade:false,unit:'USDT',loadedAt:new Date().toISOString()};
   const state={binanceConnected:connected,coinalyzeConnected:connected,binanceAccount:connected?account:null,canReplace:true,message:'Keys are never displayed.'};
   let failure=null,overviewFailure=false;
-  const ctx={document:{getElementById:id=>nodes[id],body:{dataset:{page:trading?'trading':'connections'}},activeElement:null},window:{},location,localStorage:{getItem:k=>storage.get(k),removeItem:k=>storage.delete(k)},setInterval:()=>1,clearInterval(){},console,fetch:async(url,opts)=>{
+  const ctx={document:{getElementById:id=>nodes[id],body:{dataset:{page:trading?'trading':'connections'}},activeElement:null,addEventListener:(type,fn)=>events[type]=fn},window:{},location,localStorage:{getItem:k=>storage.get(k),removeItem:k=>storage.delete(k)},AbortController,setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},console,fetch:async(url,opts)=>{
     const path=new URL(url).pathname;calls.push({path,opts});
     if(opts.method==='POST'&&failure)return {ok:false,status:400,json:async()=>({error:failure})};
     if(opts.method==='POST'&&path.endsWith('/binance')){state.binanceConnected=true;state.binanceAccount=account;}
@@ -19,8 +19,10 @@ function fixture({trading=false,connected=false,capital=null,paid=true,token=tru
     const data=path==='/me'?{serverTime:new Date().toISOString(),user:{account_type:demo?'starter_demo':'pro_live',demo_expires_at:expires||new Date(Date.now()+604800000).toISOString(),payment_status:paid?'active':'pending',customer_number:'ZT-TEST'}}:path==='/settings/connections'?{connections:{...state}}:path==='/bot/overview'?{bot:{actual_state:'running',provisioning_status:'ready',heartbeat_at:new Date().toISOString(),capital_amount:capital,open_positions:[{coin:'<script>BAD</script>',entry:null,now:1,pnlUsdt:2}],recent_closed_trades:[]}}:{setup:{},note:'Saved'};
     return {ok:true,status:200,json:async()=>data};
   }};
-  vm.runInNewContext(script,ctx,{timeout:1000});
-  return {nodes,calls,storage,location,state,setFailure:value=>failure=value,setOverviewFailure:value=>overviewFailure=value};
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync('request.js','utf8'),ctx,{timeout:1000});
+  vm.runInContext(script,ctx,{timeout:1000});
+  return {nodes,calls,storage,location,state,document:ctx.document,events,setFailure:value=>failure=value,setOverviewFailure:value=>overviewFailure=value};
 }
 const settle=async()=>{for(let i=0;i<8;i++)await new Promise(setImmediate)};
 const submit=(f,p)=>f.nodes[p+'Form'].listeners.submit({preventDefault(){}});
@@ -28,7 +30,7 @@ const submit=(f,p)=>f.nodes[p+'Form'].listeners.submit({preventDefault(){}});
   assert.ok(!/capitalAmount|Capital to Trade|Trading capital/.test(fs.readFileSync('portal.html','utf8')));
   assert.match(fs.readFileSync('trading.html','utf8'),/id="capitalAmount"/);
   assert.match(script,/type="password"/);
-  const first=fixture();await settle();assert.equal(first.nodes.continue.disabled,true);
+  const first=fixture();assert.ok(first.calls.some(x=>x.path==='/me')&&first.calls.some(x=>x.path==='/settings/connections'),'Account and connection reads should start together');await settle();assert.equal(first.nodes.continue.disabled,true);
   first.nodes.binanceKey.value='ZT-SETUP-001';first.nodes.binanceSecret.value='not-a-valid-key-12345';await submit(first,'binance');
   assert.ok(first.nodes.binanceMessage.textContent.includes('account ID'));assert.equal(first.calls.filter(x=>x.opts.method==='POST').length,0);
   first.nodes.binanceKey.value='valid-binance-key-12345';first.nodes.binanceSecret.value='valid-secret-key-12345';await submit(first,'binance');
@@ -43,6 +45,7 @@ const submit=(f,p)=>f.nodes[p+'Form'].listeners.submit({preventDefault(){}});
   const failed=fixture();await settle();failed.setFailure('{"message":"Invalid/Missing API key"}');failed.nodes.coinalyzeKey.value='invalid-coinalyze-12345';await submit(failed,'coinalyze');assert.ok(!failed.nodes.coinalyzeMessage.textContent.includes('{'));assert.equal(failed.nodes.continue.disabled,true);assert.equal(failed.nodes.coinalyzeKey.value,'');
   failed.setFailure('Binance server cooldown. Retry after 2026-10-10T20:50:43.441Z.');failed.nodes.binanceKey.value='valid-binance-key-12345';failed.nodes.binanceSecret.value='valid-secret-key-12345';await submit(failed,'binance');assert.ok(failed.nodes.binanceMessage.textContent.includes('server cooldown'));assert.ok(failed.nodes.binanceMessage.textContent.includes('Try after'));
   const returning=fixture({trading:true,connected:true});await settle();assert.equal(returning.nodes.settings.hidden,true);assert.equal(returning.nodes.binanceKey.disabled,true);assert.ok(returning.nodes.openPositions.innerHTML.includes('&lt;script&gt;'));assert.ok(!returning.nodes.openPositions.innerHTML.includes('NaN'));
+  const reads=returning.calls.length;returning.document.hidden=true;returning.events.visibilitychange();await settle();assert.equal(returning.calls.length,reads,'Hidden tabs must not poll');returning.document.hidden=false;returning.events.visibilitychange();await settle();assert.equal(returning.calls.length,reads+1,'Returning to a trading tab refreshes once');
   await returning.nodes.openSettings.listeners.click();assert.equal(returning.nodes.settings.hidden,false);
   returning.nodes.binanceChange.listeners.click();returning.nodes.binanceKey.value='new-key-binance-12345';returning.nodes.binanceSecret.value='new-secret-1234567890';returning.setFailure('Invalid replacement; existing keys unchanged');await submit(returning,'binance');assert.equal(returning.state.binanceConnected,true);assert.ok(returning.calls.some(x=>x.path==='/settings/binance'));assert.equal(returning.nodes.binanceSecret.value,'');
   returning.nodes.binanceCancel.listeners.click();assert.equal(returning.nodes.binanceKey.disabled,true);

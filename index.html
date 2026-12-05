@@ -1,4 +1,9 @@
-<title>Zukunft Trading â€” The Future of Automated Crypto Trading</title>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="zt-release" content="performance-20261205">
+<title>Zukunft Trading | Automated Crypto Trading</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   :root{
@@ -444,10 +449,29 @@
   @media(prefers-reduced-motion:reduce){
     .reveal{opacity:1;transform:none;transition:none}
     html{scroll-behavior:auto}
+    .sec{scroll-margin-top:126px}
+  }
+  /* Keep decoration static and optional work outside the initial render. */
+  body{top:0!important}
+  #heroStatic{position:absolute;inset:0;width:100%;height:100svh;object-fit:cover;object-position:68% center;pointer-events:none;z-index:0}
+  .hero .reveal{opacity:1;transform:none;transition:none}
+  .reveal{will-change:auto}
+  .page-hidden *{animation-play-state:paused!important}
+  @media(max-width:700px),(prefers-reduced-motion:reduce),(pointer:coarse){
+    .reveal{opacity:1;transform:none;transition:none}
+    .mascot-img,.marquee-track,.ticker-track{animation:none!important}
+    .tilt::before{display:none}
+    .cell,.step,.chip,.plan,details,.final,.info-panel,header.nav{backdrop-filter:none}
+    .chat-launch,.mascot-img,.chat-launch::before,.chat-launch::after{filter:none!important;animation:none!important}
+    .hero::after{box-shadow:none}
+    html{scroll-behavior:auto}
+    .vignette{position:absolute;height:100svh;bottom:auto}
   }
 </style>
 
-<canvas id="stage" aria-hidden="true"></canvas>
+</head>
+<body>
+<img id="heroStatic" src="hero-static.svg" width="1200" height="800" alt="" aria-hidden="true" decoding="async">
 <div class="vignette" aria-hidden="true"></div>
 <div class="translate-shell" id="google_translate_element"></div>
 
@@ -508,16 +532,16 @@
         <h2 class="h2">Smart Algo Trading Made Simple</h2>
       </div>
       <div class="bento feature-icons">
-        <div class="cell reveal tilt"><div class="ic"><i data-lucide="graduation-cap"></i></div><h3>No Trading Knowledge Required</h3></div>
-        <div class="cell reveal tilt"><div class="ic"><i data-lucide="mouse-pointer-click"></i></div><h3>One-Click Bot Activation</h3></div>
-        <div class="cell reveal tilt"><div class="ic"><i data-lucide="radio-tower"></i></div><h3>24/7 AI-Based Market Scanning</h3></div>
-        <div class="cell reveal tilt"><div class="ic"><i data-lucide="zap"></i></div><h3>Automatic Trade Execution</h3></div>
-        <div class="cell reveal tilt"><div class="ic"><i data-lucide="shield-check"></i></div><h3>Risk Protection and Stop-Loss Control</h3></div>
-        <div class="cell reveal tilt"><div class="ic"><i data-lucide="scan-search"></i></div><h3>Rule-Based Backtest Before Trades</h3></div>
-        <div class="cell reveal tilt"><div class="ic"><i data-lucide="line-chart"></i></div><h3>Live Performance Dashboard</h3></div>
-        <div class="cell reveal tilt"><div class="ic"><i data-lucide="history"></i></div><h3>Full Bot Trades History</h3></div>
-        <div class="cell reveal tilt"><div class="ic"><i data-lucide="sliders-horizontal"></i></div><h3>Complete Bot Control</h3></div>
-        <div class="cell reveal tilt"><div class="ic"><i data-lucide="key-round"></i></div><h3>Binance API Supported</h3></div>
+        <div class="cell reveal tilt"><div class="ic"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z"/><path d="M22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/></svg></div><h3>No Trading Knowledge Required</h3></div>
+        <div class="cell reveal tilt"><div class="ic"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4.1 12 6"/><path d="m5.1 8-2.9-.8"/><path d="m6 12-1.9 2"/><path d="M7.2 2.2 8 5.1"/><path d="M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z"/></svg></div><h3>One-Click Bot Activation</h3></div>
+        <div class="cell reveal tilt"><div class="ic"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.11.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="M9.5 18h5"/><path d="m8 22 4-11 4 11"/></svg></div><h3>24/7 AI-Based Market Scanning</h3></div>
+        <div class="cell reveal tilt"><div class="ic"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.914 4a1.5 1.5 0 0 0-2.474-1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5.5 0 0 1 .471.666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9-9A1.5 1.5 0 0 0 18.5 10h-3.997a.5.5 0 0 1-.472-.667z"/></svg></div><h3>Automatic Trade Execution</h3></div>
+        <div class="cell reveal tilt"><div class="ic"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg></div><h3>Risk Protection and Stop-Loss Control</h3></div>
+        <div class="cell reveal tilt"><div class="ic"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/><path d="m16 16-1.9-1.9"/></svg></div><h3>Rule-Based Backtest Before Trades</h3></div>
+        <div class="cell reveal tilt"><div class="ic"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="m19 9-5 5-4-4-3 3"/></svg></div><h3>Live Performance Dashboard</h3></div>
+        <div class="cell reveal tilt"><div class="ic"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg></div><h3>Full Bot Trades History</h3></div>
+        <div class="cell reveal tilt"><div class="ic"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/></svg></div><h3>Complete Bot Control</h3></div>
+        <div class="cell reveal tilt"><div class="ic"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg></div><h3>Binance API Supported</h3></div>
       </div>
       <p class="feature-note reveal">Currently optimized for Binance trade-only API access. More exchange platforms are planned for future releases.</p>
     </div>
@@ -531,14 +555,14 @@
         <h2 class="h2">Setup Account, Connect Binance API, Let the Bot Take Over</h2>
       </div>
       <div class="steps">
-        <div class="step reveal"><div class="step-icon"><i data-lucide="user-plus"></i></div><h3>Create Your Account</h3><p>Sign up with your basic details and secure password.</p></div>
-        <div class="step reveal"><div class="step-icon"><i data-lucide="badge-check"></i></div><h3>Verify Email and Phone</h3><p>Confirm your account with OTP verification.</p></div>
-        <div class="step reveal"><div class="step-icon"><i data-lucide="settings"></i></div><h3>Open Binance API Settings</h3><p>In Binance, go to profile, API Management, then create API.</p></div>
-        <div class="step reveal"><div class="step-icon"><i data-lucide="key-round"></i></div><h3>Create Trade-Only API Key</h3><p>Enable Futures trading only. Keep withdrawal access disabled.</p></div>
-        <div class="step reveal"><div class="step-icon"><i data-lucide="link"></i></div><h3>Connect API Key to Zukunft</h3><p>Paste the API key and secret into your Zukunft account.</p></div>
-        <div class="step reveal"><div class="step-icon"><i data-lucide="badge-dollar-sign"></i></div><h3>Set Trading Amount</h3><p>Choose how much capital the bot is allowed to use.</p></div>
-        <div class="step reveal"><div class="step-icon"><i data-lucide="power"></i></div><h3>Activate the Bot</h3><p>Start the bot and let Zukunft Trading handle execution.</p></div>
-        <div class="step reveal"><div class="step-icon"><i data-lucide="activity"></i></div><h3>Analyze Bot Performance</h3><p>Use your personal live dashboard to review bot activity and results.</p></div>
+        <div class="step reveal"><div class="step-icon"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" x2="19" y1="8" y2="14"/><line x1="22" x2="16" y1="11" y2="11"/></svg></div><h3>Create Your Account</h3><p>Sign up with your basic details and secure password.</p></div>
+        <div class="step reveal"><div class="step-icon"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76"/><path d="m16 9-5.5 5.5L8 12"/></svg></div><h3>Verify Email and Phone</h3><p>Confirm your account with OTP verification.</p></div>
+        <div class="step reveal"><div class="step-icon"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg></div><h3>Open Binance API Settings</h3><p>In Binance, go to profile, API Management, then create API.</p></div>
+        <div class="step reveal"><div class="step-icon"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg></div><h3>Create Trade-Only API Key</h3><p>Enable Futures trading only. Keep withdrawal access disabled.</p></div>
+        <div class="step reveal"><div class="step-icon"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m11 6 1.5-1.5a5 5 0 0 1 8.415 3.51A5 5 0 0 1 19.5 11.5L18 13"/><path d="m13 18-1.5 1.5a5 5 0 0 1-8.415-3.51A5 5 0 0 1 4.5 12.5L6 11"/><path d="m9 15 6-6"/></svg></div><h3>Connect API Key to Zukunft</h3><p>Paste the API key and secret into your Zukunft account.</p></div>
+        <div class="step reveal"><div class="step-icon"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 18V6"/></svg></div><h3>Set Trading Amount</h3><p>Choose how much capital the bot is allowed to use.</p></div>
+        <div class="step reveal"><div class="step-icon"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg></div><h3>Activate the Bot</h3><p>Start the bot and let Zukunft Trading handle execution.</p></div>
+        <div class="step reveal"><div class="step-icon"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg></div><h3>Analyze Bot Performance</h3><p>Use your personal live dashboard to review bot activity and results.</p></div>
       </div>
     </div>
   </section>
@@ -557,9 +581,9 @@
           <h3>Connect Binance. Let the system work.</h3>
           <p>The bot checks market conditions against proprietary rules, patterns, and strategy logic before execution. The goal is disciplined automation, not emotional trading.</p>
           <div class="proof-points">
-            <div class="proof-point"><i data-lucide="circle-check"></i><span>No manual chart reading required from the user.</span></div>
-            <div class="proof-point"><i data-lucide="circle-check"></i><span>Backtest logic is checked before trade execution.</span></div>
-            <div class="proof-point"><i data-lucide="circle-check"></i><span>Trade-only Binance access keeps withdrawals disabled.</span></div>
+            <div class="proof-point"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m16 9-5.5 5.5L8 12"/></svg><span>No manual chart reading required from the user.</span></div>
+            <div class="proof-point"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m16 9-5.5 5.5L8 12"/></svg><span>Backtest logic is checked before trade execution.</span></div>
+            <div class="proof-point"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m16 9-5.5 5.5L8 12"/></svg><span>Trade-only Binance access keeps withdrawals disabled.</span></div>
           </div>
         </div>
         <div class="proof-panel reveal" id="performancePanel">
@@ -590,19 +614,19 @@
       </div>
       <div class="future-timeline">
         <div class="future-step live reveal">
-          <div class="future-node"><i data-lucide="orbit"></i></div>
+          <div class="future-node"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.341 6.484A10 10 0 0 1 10.266 21.85"/><path d="M3.659 17.516A10 10 0 0 1 13.74 2.152"/><circle cx="12" cy="12" r="3"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/></svg></div>
           <span class="phase">Current stage</span>
           <h3>Smart Algo Trading</h3>
           <p>Rules-based trading automation built for Binance connection, amount setup, market scanning and execution.</p>
         </div>
         <div class="future-step reveal">
-          <div class="future-node"><i data-lucide="brain-circuit"></i></div>
+          <div class="future-node"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 13h4"/><path d="M12 18h6a2 2 0 0 1 2 2v1"/><path d="M12 8h8"/><path d="M12 9a4.17 4.17 0 0 1-3 4"/><path d="M16 8V5a2 2 0 0 1 2-2"/><path d="M6 18a4 4 0 0 1-2-7.465"/><path d="M6.004 5.125a4 4 0 0 0-2.526 5.77"/><path d="M6.294 6.294A3 3 0 1 1 12 5v13a4 4 0 1 1-7.967-.518"/><circle cx="16" cy="13" r=".5" fill="currentColor"/><circle cx="18" cy="3" r=".5" fill="currentColor"/><circle cx="20" cy="21" r=".5" fill="currentColor"/><circle cx="20" cy="8" r=".5" fill="currentColor"/></svg></div>
           <span class="phase">Next build</span>
           <h3>ML, DL, DNN and RL Models</h3>
           <p>In-house research toward machine learning, deep learning, neural networks and reinforcement learning models for smarter market decisions.</p>
         </div>
         <div class="future-step reveal">
-          <div class="future-node"><i data-lucide="sparkles"></i></div>
+          <div class="future-node"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/></svg></div>
           <span class="phase">Final vision</span>
           <h3>Fully In-House AI Trading</h3>
           <p>A complete AI trading engine built by Zukunft Trading, designed to learn, adapt and support automated execution over time.</p>
@@ -669,10 +693,10 @@
           <h3>Career</h3>
           <p>We are looking for people who can help build intelligent trading systems with clean technology, fresh ideas and serious execution.</p>
           <div class="role-grid">
-            <div class="role-tile"><i data-lucide="code-2"></i><span>Software Engineering</span></div>
-            <div class="role-tile"><i data-lucide="brain-circuit"></i><span>AI Engineers</span></div>
-            <div class="role-tile"><i data-lucide="megaphone"></i><span>Influencers</span></div>
-            <div class="role-tile"><i data-lucide="lightbulb"></i><span>Innovative Mindsets</span></div>
+            <div class="role-tile"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/></svg><span>Software Engineering</span></div>
+            <div class="role-tile"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 13h4"/><path d="M12 18h6a2 2 0 0 1 2 2v1"/><path d="M12 8h8"/><path d="M12 9a4.17 4.17 0 0 1-3 4"/><path d="M16 8V5a2 2 0 0 1 2-2"/><path d="M6 18a4 4 0 0 1-2-7.465"/><path d="M6.004 5.125a4 4 0 0 0-2.526 5.77"/><path d="M6.294 6.294A3 3 0 1 1 12 5v13a4 4 0 1 1-7.967-.518"/><circle cx="16" cy="13" r=".5" fill="currentColor"/><circle cx="18" cy="3" r=".5" fill="currentColor"/><circle cx="20" cy="21" r=".5" fill="currentColor"/><circle cx="20" cy="8" r=".5" fill="currentColor"/></svg><span>AI Engineers</span></div>
+            <div class="role-tile"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14"/><path d="M8 6v8"/></svg><span>Influencers</span></div>
+            <div class="role-tile"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg><span>Innovative Mindsets</span></div>
           </div>
         </div>
         <div class="info-panel reveal" id="contact">
@@ -699,83 +723,11 @@
   </section>
 </main>
 
-<div class="modal" id="authModal" role="dialog" aria-modal="true" aria-labelledby="authTitle">
-  <div class="auth-card">
-    <div class="auth-head">
-      <div>
-        <p class="kicker">Client area</p>
-        <h2 id="authTitle">Create or access your account</h2>
-      </div>
-      <button class="icon-btn" id="authClose" aria-label="Close">x</button>
-    </div>
-    <div class="tabs" role="tablist">
-      <button class="tab active" data-tab="signup" type="button">New account</button>
-      <button class="tab" data-tab="login" type="button">Existing client</button>
-    </div>
-    <div class="auth-body">
-      <form class="auth-pane active" id="signupPane">
-        <div class="form-grid">
-          <label>First name<input id="firstName" autocomplete="given-name" required></label>
-          <label>Last name<input id="lastName" autocomplete="family-name" required></label>
-          <label>Date of birth<input id="dob" type="date" required></label>
-          <label>Age<input id="age" readonly placeholder="Auto"></label>
-          <label class="full">Country of residence<input id="country" list="countryList" autocomplete="country-name" placeholder="Search or type your country" required></label>
-          <datalist id="countryList"></datalist>
-          <label>Email ID<input id="signupEmail" type="email" autocomplete="email" required></label>
-          <label>Mobile number<input id="signupPhone" type="tel" autocomplete="tel" placeholder="+49 170 0000000" required></label>
-          <label>Password<input id="signupPass" type="password" autocomplete="new-password" required></label>
-          <label>Repeat password<input id="signupPass2" type="password" autocomplete="new-password" required></label>
-          <div class="full">
-            <div class="rule-list" id="rules">
-              <span class="rule" data-rule="len">8+ characters</span>
-              <span class="rule" data-rule="cap">1 capital letter</span>
-              <span class="rule" data-rule="num">1 number</span>
-              <span class="rule" data-rule="match">Passwords match</span>
-            </div>
-          </div>
-        </div>
-        <div class="auth-actions">
-          <button class="btn btn-primary" type="submit">Create account</button>
-        </div>
-        <div class="auth-msg" id="signupMsg"></div>
-        <div class="otp-box" id="signupOtp">
-          <p>Email OTP: <span class="demo-code" id="emailCode"></span></p>
-          <p>Phone OTP: <span class="demo-code" id="phoneCode"></span></p>
-          <div class="form-grid">
-            <label>Email OTP<input id="emailOtp" inputmode="numeric" maxlength="6"></label>
-            <label>Phone OTP<input id="phoneOtp" inputmode="numeric" maxlength="6"></label>
-          </div>
-          <div class="auth-actions"><button class="btn btn-primary" type="button" id="verifySignup">Verify and continue</button></div>
-        </div>
-        <div class="success-box" id="signupSuccess">Account verified. Connect both APIs and your bot workspace is prepared automatically.</div>
-      </form>
-
-      <form class="auth-pane" id="loginPane">
-        <div class="form-grid">
-          <label class="full">Email ID or mobile number<input id="loginId" autocomplete="username" required></label>
-          <label class="full">Password optional<input id="loginPass" type="password" autocomplete="current-password" placeholder="Use password or request OTP"></label>
-        </div>
-        <div class="auth-actions">
-          <button class="btn btn-primary" type="submit">Login</button>
-          <button class="btn btn-ghost" type="button" id="sendLoginOtp">Send OTP</button>
-        </div>
-        <div class="auth-msg" id="loginMsg"></div>
-        <div class="otp-box" id="loginOtpBox">
-          <p>Login OTP: <span class="demo-code" id="loginCode"></span></p>
-          <label>Enter OTP<input id="loginOtp" inputmode="numeric" maxlength="6"></label>
-          <div class="auth-actions"><button class="btn btn-primary" type="button" id="verifyLogin">Verify login</button></div>
-        </div>
-        <div class="success-box" id="loginSuccess">Login approved. Client dashboard connection is ready.</div>
-      </form>
-    </div>
-  </div>
-</div>
-
 <div class="chatbot notranslate" id="chatbot" translate="no">
   <section class="chat-panel" aria-labelledby="chatTitle">
     <div class="chat-head">
       <div class="chat-agent">
-        <span class="chat-avatar" aria-hidden="true"><i data-lucide="messages-square"></i></span>
+        <span class="chat-avatar" aria-hidden="true"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/><path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"/></svg></span>
         <span class="chat-meta"><b id="chatTitle">Zukunft Assistant</b><span class="chat-status"><span class="chat-dot"></span> Setup help online</span></span>
       </div>
       <button class="chat-close" id="chatClose" type="button" aria-label="Close chat">x</button>
@@ -790,11 +742,11 @@
     </div>
     <form class="chat-form" id="chatForm">
       <input id="chatInput" autocomplete="off" placeholder="Ask about setup, payment, API..." aria-label="Chat message">
-      <button class="chat-send" type="submit" aria-label="Send message"><i data-lucide="send"></i></button>
+      <button class="chat-send" type="submit" aria-label="Send message"><svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.03 15.76a3 3 0 0 0-1.8-1.8l-5.71-2.08a1 1 0 0 1 .1-1.8l17-7a1 1 0 0 1 1.3 1.3l-7 17a1 1 0 0 1-1.86-.04z"/><path d="M20.7 3.3 9.34 14.66"/></svg></button>
     </form>
   </section>
   <button class="chat-launch" id="chatLaunch" type="button" aria-label="Open Zukunft Assistant" aria-expanded="false" aria-controls="chatbot">
-    <img class="mascot-img" id="mascotImage" src="zukunft-mascot-idle.png" alt="" aria-hidden="true">
+    <img class="mascot-img" id="mascotImage" width="360" height="360" decoding="async" src="zukunft-mascot-idle.webp" alt="" aria-hidden="true">
     <span class="chat-dot" aria-hidden="true"></span>
   </button>
 </div>
@@ -848,517 +800,8 @@
   <p class="copyright">&copy; 2026 Zukunft Trading. All rights reserved.</p>
 </footer>
 
-<script>
-(function(){
-  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  /* client login API */
-  var authModal=document.getElementById('authModal');
-  var API=window.ZUKUNFT_API_URL||(location.protocol==='file:'||location.hostname==='localhost'||location.hostname==='127.0.0.1'?'http://localhost:5050':'https://zukunft-trading-backend.onrender.com');
-  var pendingSignup=null,pendingLogin=null;
-  function $(id){return document.getElementById(id);}
-  function clean(v){return String(v||'').trim();}
-  function setMsg(id,msg,bad){var el=$(id);if(el){el.textContent=msg;el.style.color=bad?'#F8A0AE':'var(--ink-soft)';}}
-  function saveToken(token){localStorage.setItem('zukunftToken',token);}
-  function api(path,body){
-    return fetch(API+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
-      .then(function(r){return r.json().then(function(data){if(!r.ok)throw new Error(data.error||'Request failed');return data;});});
-  }
-  function apiGet(path){
-    return fetch(API+path).then(function(r){return r.json().then(function(data){if(!r.ok)throw new Error(data.error||'Request failed');return data;});});
-  }
-  function setPerformanceMetric(key,value,suffix){
-    var el=document.querySelector('[data-perf="'+key+'"]');
-    if(!el)return;
-    if(value===null||value===undefined||value===''){el.textContent='--';return;}
-    el.textContent=String(value)+(suffix||'');
-  }
-  function loadPublicPerformance(){
-    apiGet('/public/performance').then(function(data){
-      var m=data.metrics||{};
-      setPerformanceMetric('dailyProfitLossPct',m.dailyProfitLossPct,'%');
-      setPerformanceMetric('winRatePct',m.winRatePct,'%');
-      setPerformanceMetric('tradesToday',m.tradesToday,'');
-      setPerformanceMetric('backtestPassRatePct',m.backtestPassRatePct,'%');
-      setPerformanceMetric('rulesChecked',m.rulesChecked,'');
-      setPerformanceMetric('maxDrawdownPct',m.maxDrawdownPct,'%');
-      var status=document.getElementById('perfStatus');
-      if(status)status.textContent=data.connected&&data.updatedAt?'Updated '+new Date(data.updatedAt).toLocaleString():(data.note||'Awaiting live bot feed');
-    }).catch(function(){
-      var status=document.getElementById('perfStatus');
-      if(status)status.textContent='Performance feed will connect after main bot integration';
-    });
-  }
-  loadPublicPerformance();
-  function setCountries(list){
-    var dl=$('countryList'); if(!dl)return;
-    dl.innerHTML='';
-    list.forEach(function(name){var o=document.createElement('option');o.value=name;dl.appendChild(o);});
-  }
-  setCountries(['Germany','India','United States','United Kingdom','United Arab Emirates','France','Italy','Spain','Netherlands','Switzerland','Singapore','Japan','South Korea','Australia','Canada','Other']);
-  apiGet('/countries').then(function(data){setCountries(data.countries||[]);}).catch(function(){});
-  function calcAge(dob){
-    if(!dob)return '';
-    var birth=new Date(dob),today=new Date(),age=today.getFullYear()-birth.getFullYear();
-    var m=today.getMonth()-birth.getMonth();
-    if(m<0||(m===0&&today.getDate()<birth.getDate()))age--;
-    return Number.isFinite(age)&&age>=0?String(age):'';
-  }
-  function passwordState(){
-    var p=$('signupPass').value,p2=$('signupPass2').value;
-    return{len:p.length>=8,cap:/[A-Z]/.test(p),num:/\d/.test(p),match:p.length>0&&p===p2};
-  }
-  function paintRules(){
-    var state=passwordState();
-    Object.keys(state).forEach(function(k){var el=document.querySelector('[data-rule="'+k+'"]');if(el)el.classList.toggle('ok',state[k]);});
-    return state.len&&state.cap&&state.num&&state.match;
-  }
-  function openAuth(tab){
-    window.open('account.html','_blank','noopener');
-    return;
-    authModal.classList.add('open');document.body.classList.add('modal-open');
-    if(tab)selectTab(tab);
-    setTimeout(function(){var focus=authModal.querySelector('input,select,button');if(focus)focus.focus();},40);
-  }
-  function closeAuth(){authModal.classList.remove('open');document.body.classList.remove('modal-open');}
-  function selectTab(tab){
-    document.querySelectorAll('.tab').forEach(function(t){t.classList.toggle('active',t.dataset.tab===tab);});
-    $('signupPane').classList.toggle('active',tab==='signup');
-    $('loginPane').classList.toggle('active',tab==='login');
-  }
-  document.querySelectorAll('[data-auth-open]').forEach(function(btn){btn.addEventListener('click',function(){openAuth('signup');});});
-  document.querySelectorAll('.tab').forEach(function(t){t.addEventListener('click',function(){selectTab(t.dataset.tab);});});
-  $('authClose').addEventListener('click',closeAuth);
-  authModal.addEventListener('click',function(e){if(e.target===authModal)closeAuth();});
-  window.addEventListener('keydown',function(e){if(e.key==='Escape'&&authModal.classList.contains('open'))closeAuth();});
-
-  var navEl=document.getElementById('nav'),navInner=document.querySelector('.nav-in'),linksEl=document.querySelector('nav.links');
-  var menuPicker=$('menuPicker'),menuTrigger=$('menuTrigger');
-  function fitHeader(){
-    if(!navEl||!navInner||!linksEl)return;
-    navEl.classList.remove('compact');
-    if(window.innerWidth<=900){navEl.classList.add('compact');return;}
-    var overflow=navInner.scrollWidth>navInner.clientWidth+2;
-    if(overflow)navEl.classList.add('compact');
-  }
-  menuTrigger.addEventListener('click',function(){
-    var open=!menuPicker.classList.contains('open');
-    menuPicker.classList.toggle('open',open);
-    menuTrigger.setAttribute('aria-expanded',String(open));
-  });
-  document.querySelectorAll('#menuPanel a').forEach(function(a){a.addEventListener('click',function(){menuPicker.classList.remove('open');menuTrigger.setAttribute('aria-expanded','false');});});
-  window.addEventListener('resize',fitHeader);
-  setTimeout(fitHeader,60);
-  setTimeout(fitHeader,800);
-  setInterval(fitHeader,1500);
-  ['signupPass','signupPass2'].forEach(function(id){$(id).addEventListener('input',paintRules);});
-  $('dob').addEventListener('change',function(){$('age').value=calcAge($('dob').value);});
-  $('signupPane').addEventListener('submit',function(e){
-    e.preventDefault();
-    if(!paintRules()){setMsg('signupMsg','Password must be 8+ characters with 1 capital letter, 1 number, and both entries must match.',true);return;}
-    setMsg('signupMsg','Creating account...',false);
-    api('/auth/signup',{
-      firstName:clean($('firstName').value),lastName:clean($('lastName').value),dob:$('dob').value,country:$('country').value,
-      email:clean($('signupEmail').value),phone:clean($('signupPhone').value),password:$('signupPass').value
-    }).then(function(data){
-      pendingSignup={userId:data.userId};
-      $('emailCode').textContent=data.emailOtp||'sent';
-      $('phoneCode').textContent=data.phoneOtp||'sent';
-      $('signupOtp').classList.add('show');$('signupSuccess').classList.remove('show');
-      setMsg('signupMsg','Account created in PostgreSQL. Enter the OTPs to verify.',false);
-    }).catch(function(err){setMsg('signupMsg',err.message,true);});
-  });
-  $('verifySignup').addEventListener('click',function(){
-    if(!pendingSignup){setMsg('signupMsg','Create the account first to generate OTPs.',true);return;}
-    setMsg('signupMsg','Verifying OTPs...',false);
-    api('/auth/verify-signup',{userId:pendingSignup.userId,emailOtp:clean($('emailOtp').value),phoneOtp:clean($('phoneOtp').value)})
-      .then(function(data){saveToken(data.token);$('signupSuccess').classList.add('show');setMsg('signupMsg','Verified. Session token saved for this browser.',false);})
-      .catch(function(err){setMsg('signupMsg',err.message,true);});
-  });
-  $('loginPane').addEventListener('submit',function(e){
-    e.preventDefault();
-    setMsg('loginMsg','Checking account...',false);
-    api('/auth/login',{identifier:clean($('loginId').value),password:$('loginPass').value})
-      .then(function(data){saveToken(data.token);$('loginSuccess').classList.add('show');setMsg('loginMsg','Password login successful.',false);})
-      .catch(function(err){setMsg('loginMsg',err.message,true);});
-  });
-  $('sendLoginOtp').addEventListener('click',function(){
-    setMsg('loginMsg','Requesting OTP...',false);
-    api('/auth/request-login-otp',{identifier:clean($('loginId').value)})
-      .then(function(data){pendingLogin={userId:data.userId};$('loginCode').textContent=data.loginOtp||'sent';$('loginOtpBox').classList.add('show');$('loginSuccess').classList.remove('show');setMsg('loginMsg','OTP generated from PostgreSQL-backed account.',false);})
-      .catch(function(err){setMsg('loginMsg',err.message,true);});
-  });
-  $('verifyLogin').addEventListener('click',function(){
-    if(!pendingLogin){setMsg('loginMsg','Request an OTP first.',true);return;}
-    api('/auth/verify-login-otp',{userId:pendingLogin.userId,loginOtp:clean($('loginOtp').value)})
-      .then(function(data){saveToken(data.token);$('loginSuccess').classList.add('show');setMsg('loginMsg','OTP login successful.',false);})
-      .catch(function(err){setMsg('loginMsg',err.message,true);});
-  });
-
-  var LANGUAGE_KEY='ztPreferredLanguage';
-  var pendingLanguageTimer=null;
-  window.googleTranslateElementInit=function(){
-    new google.translate.TranslateElement({pageLanguage:'en',autoDisplay:false},'google_translate_element');
-    hideTranslateChrome();
-    applyStoredLanguageToWidget();
-  };
-  function hideTranslateChrome(){
-    document.body.style.top='0px';
-    document.documentElement.style.marginTop='0px';
-    document.querySelectorAll('.goog-te-banner-frame,.goog-te-menu-frame,iframe.skiptranslate,.skiptranslate iframe').forEach(function(el){el.style.display='none';});
-  }
-  function cookieDomains(){
-    var host=location.hostname;
-    var domains=[''];
-    if(!host)return domains;
-    domains.push(host);
-    domains.push('.'+host);
-    var parts=host.split('.');
-    if(parts.length>2)domains.push('.'+parts.slice(-2).join('.'));
-    return domains.filter(function(v,i,a){return a.indexOf(v)===i;});
-  }
-  function writeTranslateCookie(value,maxAge){
-    cookieDomains().forEach(function(domain){
-      var cookie='googtrans='+value+'; path=/; max-age='+maxAge+'; SameSite=Lax';
-      if(domain)cookie+='; domain='+domain;
-      document.cookie=cookie;
-    });
-  }
-  function clearTranslateState(){
-    writeTranslateCookie('',0);
-    localStorage.removeItem('googtrans');
-    sessionStorage.removeItem('googtrans');
-  }
-  function reloadForCleanTranslation(){
-    if(location.protocol==='file:')return false;
-    location.reload();
-    return true;
-  }
-  function setLanguageUi(lang){
-    var selected=languages.find(function(item){return item[0]===lang;})||languages[0];
-    if(langTrigger)langTrigger.textContent=selected[1];
-    document.querySelectorAll('.lang-option').forEach(function(option){
-      option.classList.toggle('active',option.dataset.lang===selected[0]);
-    });
-    document.documentElement.lang=selected[0]||'en';
-  }
-  function applyStoredLanguageToWidget(){
-    var lang=localStorage.getItem(LANGUAGE_KEY)||'';
-    setLanguageUi(lang);
-    if(!lang)return;
-    clearTimeout(pendingLanguageTimer);
-    pendingLanguageTimer=setTimeout(function(){
-      var combo=document.querySelector('.goog-te-combo');
-      if(!combo)return;
-      combo.value=lang;
-      combo.dispatchEvent(new Event('change'));
-      setTimeout(hideTranslateChrome,120);
-      setTimeout(fitHeader,400);
-    },250);
-  }
-  function chooseLanguage(lang){
-    setLanguageUi(lang);
-    if(langPicker){langPicker.classList.remove('open');langTrigger.setAttribute('aria-expanded','false');}
-    if(lang===''){
-      localStorage.removeItem(LANGUAGE_KEY);
-      clearTranslateState();
-      if(reloadForCleanTranslation())return;
-      var englishCombo=document.querySelector('.goog-te-combo');
-      if(englishCombo){englishCombo.value='en';englishCombo.dispatchEvent(new Event('change'));}
-      return;
-    }
-    localStorage.setItem(LANGUAGE_KEY,lang);
-    writeTranslateCookie('/en/'+lang,31536000);
-    if(reloadForCleanTranslation())return;
-    applyStoredLanguageToWidget();
-  }
-  var languages=[
-    ['', 'English'],['de','Deutsch'],['fr','Francais'],['es','Espanol'],['it','Italiano'],['pt','Portugues'],['nl','Nederlands'],['pl','Polski'],
-    ['sv','Svenska'],['da','Dansk'],['fi','Suomi'],['no','Norsk'],['el','Greek'],['tr','Turkce'],['hi','Hindi'],['ur','Urdu'],['ar','Arabic'],
-    ['zh-CN','Chinese'],['ja','Japanese'],['ko','Korean'],['th','Thai'],['vi','Vietnamese'],['id','Indonesian'],['ms','Malay'],['tl','Filipino'],
-    ['ru','Russian'],['uk','Ukrainian'],['cs','Czech'],['ro','Romanian'],['hu','Hungarian'],['he','Hebrew']
-  ];
-  var langPicker=$('languagePicker'),langTrigger=$('languageTrigger'),langMenu=$('languageMenu');
-  languages.forEach(function(item){
-    var b=document.createElement('button');
-    b.type='button';b.className='lang-option notranslate';b.textContent=item[1];b.dataset.lang=item[0];b.setAttribute('role','option');b.setAttribute('translate','no');
-    if(item[0]==='')b.classList.add('active');
-    langMenu.appendChild(b);
-  });
-  langTrigger.addEventListener('click',function(){
-    var open=!langPicker.classList.contains('open');
-    langPicker.classList.toggle('open',open);
-    langTrigger.setAttribute('aria-expanded',String(open));
-  });
-  langMenu.addEventListener('click',function(e){
-    var btn=e.target.closest('.lang-option');if(!btn)return;
-    chooseLanguage(btn.dataset.lang);
-  });
-  document.addEventListener('click',function(e){
-    if(langPicker&&!langPicker.contains(e.target)){langPicker.classList.remove('open');langTrigger.setAttribute('aria-expanded','false');}
-    if(menuPicker&&!menuPicker.contains(e.target)){menuPicker.classList.remove('open');menuTrigger.setAttribute('aria-expanded','false');}
-  });
-  var tr=document.createElement('script');
-  tr.src='https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';
-  tr.async=true;document.head.appendChild(tr);
-  setInterval(hideTranslateChrome,2000);
-
-  var lucideScript=document.createElement('script');
-  lucideScript.src='https://unpkg.com/lucide@latest/dist/umd/lucide.min.js';
-  lucideScript.async=true;
-  lucideScript.onload=function(){if(window.lucide)window.lucide.createIcons();};
-  document.head.appendChild(lucideScript);
-
-  /* nav scrolled */
-  var nav=document.getElementById('nav');
-  function onScroll(){ nav.classList.toggle('scrolled', window.scrollY>30); }
-  window.addEventListener('scroll',onScroll,{passive:true}); onScroll();
-
-  /* active section nav */
-  var sectionIds=['about','features','how','future','pricing','faq','career','contact'];
-  var navTargets=document.querySelectorAll('nav.links a,#menuPanel a');
-  function setActive(id){
-    navTargets.forEach(function(a){a.classList.toggle('active',a.getAttribute('href')==='#'+id);});
-  }
-  var sectionObserver=new IntersectionObserver(function(entries){
-    entries.forEach(function(entry){if(entry.isIntersecting)setActive(entry.target.id);});
-  },{rootMargin:'-35% 0px -55% 0px',threshold:0.01});
-  sectionIds.forEach(function(id){var el=document.getElementById(id);if(el)sectionObserver.observe(el);});
-
-  /* reveal */
-  var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target);}});},{threshold:.12});
-  document.querySelectorAll('.reveal').forEach(function(el){io.observe(el);});
-
-  /* bento cursor glow */
-  document.querySelectorAll('.tilt').forEach(function(c){
-    c.addEventListener('pointermove',function(e){var r=c.getBoundingClientRect();c.style.setProperty('--mx',(e.clientX-r.left)+'px');c.style.setProperty('--my',(e.clientY-r.top)+'px');});
-  });
-
-  /* FAQ accordion */
-  var faqItems=document.querySelectorAll('#faq details');
-  function resetPageOpenState(){
-    faqItems.forEach(function(item){item.open=false;});
-    if(typeof syncFaqIcons==='function')syncFaqIcons();
-    if(chatbot&&typeof setChatOpen==='function')setChatOpen(false);
-    if(langPicker){langPicker.classList.remove('open');langTrigger.setAttribute('aria-expanded','false');}
-    if(menuPicker){menuPicker.classList.remove('open');menuTrigger.setAttribute('aria-expanded','false');}
-    if(authModal){authModal.classList.remove('open');document.body.classList.remove('modal-open');}
-  }
-  function syncFaqIcons(){
-    faqItems.forEach(function(item){
-      var icon=item.querySelector('.plus');
-      if(icon)icon.textContent=item.open?'-':'+';
-    });
-  }
-  faqItems.forEach(function(item){
-    item.addEventListener('toggle',function(){
-      syncFaqIcons();
-    });
-  });
-  syncFaqIcons();
-  resetPageOpenState();
-  window.addEventListener('pageshow',function(event){if(event.persisted)resetPageOpenState();});
-  window.addEventListener('beforeunload',resetPageOpenState);
-
-  /* floating support chatbot */
-  var chatbot=document.getElementById('chatbot');
-  var chatLaunch=document.getElementById('chatLaunch');
-  var chatClose=document.getElementById('chatClose');
-  var chatBody=document.getElementById('chatBody');
-  var chatForm=document.getElementById('chatForm');
-  var chatInput=document.getElementById('chatInput');
-  var mascotImage=document.getElementById('mascotImage');
-  var mascotStates=[
-    {mood:'idle',src:'zukunft-mascot-idle.png'},
-    {mood:'happy',src:'zukunft-mascot-happy.png'},
-    {mood:'thinking',src:'zukunft-mascot-thinking.png'},
-    {mood:'music',src:'zukunft-mascot-music.png'},
-    {mood:'sitting',src:'zukunft-mascot-sitting.png'},
-    {mood:'exercise',src:'zukunft-mascot-exercise.png'},
-    {mood:'sad',src:'zukunft-mascot-sad.png'},
-    {mood:'crying',src:'zukunft-mascot-crying.png'},
-    {mood:'angry',src:'zukunft-mascot-angry.png'}
-  ];
-  var mascotIndex=0,mascotMoodTimer=null,mascotCycleTimer=null;
-  function setMascotMood(mood,hold){
-    if(!mascotImage||!chatLaunch)return;
-    var state=mascotStates.find(function(item){return item.mood===mood;})||mascotStates[0];
-    chatLaunch.classList.add('is-switching');
-    window.setTimeout(function(){
-      mascotImage.src=state.src;
-      chatLaunch.dataset.mood=state.mood;
-      chatLaunch.classList.remove('is-switching');
-    },90);
-    window.clearTimeout(mascotMoodTimer);
-    if(hold){
-      mascotMoodTimer=window.setTimeout(function(){setMascotMood('idle',false);},hold);
-    }
-  }
-  function cycleMascotMood(){
-    if(!mascotImage||reduce||chatbot.classList.contains('open'))return;
-    mascotIndex=(mascotIndex+1)%mascotStates.length;
-    setMascotMood(mascotStates[mascotIndex].mood,0);
-  }
-  if(mascotImage){
-    setMascotMood('idle',0);
-    if(!reduce)mascotCycleTimer=window.setInterval(cycleMascotMood,4300);
-    chatLaunch.addEventListener('pointerenter',function(){setMascotMood('happy',2600);});
-    chatLaunch.addEventListener('pointerleave',function(){if(!chatbot.classList.contains('open'))setMascotMood('idle',0);});
-    chatInput.addEventListener('focus',function(){setMascotMood('thinking',3200);});
-  }
-  function setChatOpen(open){
-    chatbot.classList.toggle('open',open);
-    chatLaunch.setAttribute('aria-expanded',String(open));
-    if(open)setMascotMood('happy',0);
-    if(!open)setMascotMood('idle',0);
-    if(open)setTimeout(function(){chatInput.focus();},60);
-  }
-  function addChatMessage(text,type){
-    var msg=document.createElement('div');
-    msg.className='chat-msg '+type;
-    msg.textContent=text;
-    chatBody.appendChild(msg);
-    chatBody.scrollTop=chatBody.scrollHeight;
-  }
-  function botReply(text){
-    var lower=text.toLowerCase();
-    var reply='Thanks. The assistant can guide signup, Demo and Live access, Binance API setup and account connections, and dashboard questions. A live chatbot connection can be added next.';
-    if(lower.indexOf('binance')>-1||lower.indexOf('api')>-1)reply='To connect Binance: open Binance API Management, create an API key, keep withdrawal disabled, enable trade-only access, then paste the key and secret inside your Zukunft account.';
-    if(lower.indexOf('payment')>-1||lower.indexOf('subscribe')>-1)reply='No payment is required. Choose Demo or Live, verify your email and connect your APIs.';
-    if(lower.indexOf('account')>-1||lower.indexOf('signup')>-1||lower.indexOf('login')>-1)reply='Use Account Signup / Login to create your account, verify email and phone, then continue to Binance API setup.';
-    if(lower.indexOf('price')>-1||lower.indexOf('pro')>-1||lower.indexOf('$')>-1)reply='Choose a 7-day Demo with simulated funds or a Live account. No activation payment is required.';
-    setMascotMood('thinking',1400);
-    setTimeout(function(){addChatMessage(reply,'bot');setMascotMood('happy',2600);},220);
-  }
-  chatLaunch.addEventListener('click',function(){setChatOpen(!chatbot.classList.contains('open'));});
-  chatClose.addEventListener('click',function(){setChatOpen(false);});
-  document.querySelectorAll('[data-chat-reply]').forEach(function(btn){
-    btn.addEventListener('click',function(){
-      var text=btn.dataset.chatReply;
-      addChatMessage(text,'user');
-      botReply(text);
-    });
-  });
-  chatForm.addEventListener('submit',function(e){
-    e.preventDefault();
-    var text=chatInput.value.trim();
-    if(!text)return;
-    addChatMessage(text,'user');
-    chatInput.value='';
-    botReply(text);
-  });
-
-  /* contact form */
-  var contactForm=document.getElementById('contactForm');
-  if(contactForm){
-    contactForm.addEventListener('submit',function(e){
-      e.preventDefault();
-      var name=document.getElementById('contactName').value.trim();
-      var email=document.getElementById('contactEmail').value.trim();
-      var message=document.getElementById('contactMessage').value.trim();
-      var note=document.getElementById('contactNote');
-      if(!name||!email||!message){
-        if(note)note.textContent='Please fill name, email and message.';
-        return;
-      }
-      var recipients=['rahul.sodhi2000@gmail.com','ca.vivekgupta23@gmail.com'].join(',');
-      var subject='Zukunft Trading website enquiry';
-      var body='Name: '+name+'\nEmail: '+email+'\n\nMessage:\n'+message;
-      window.location.href='mailto:'+recipients+'?subject='+encodeURIComponent(subject)+'&body='+encodeURIComponent(body);
-      if(note)note.textContent='Opening your email app to send the message.';
-    });
-  }
-
-  /* ============ Lightweight live AI trading hero scene ============ */
-  var cv=document.getElementById('stage');
-  var ctx=cv&&cv.getContext?cv.getContext('2d',{alpha:true}):null;
-  if(!ctx){if(cv)cv.style.display='none';return;}
-
-  var dpr3=1,mx=0,my=0,tmx=0,tmy=0,visible=true,lastFrame=0,chartSpeed=.0012;
-  var panels=[
-    {pair:'BTC',label:'AI Signal',x:.55,y:.25,w:.28,h:.16,data:[],phase:.2},
-    {pair:'ETH',label:'Risk Check',x:.62,y:.52,w:.30,h:.16,data:[],phase:1.6},
-    {pair:'SOL',label:'Auto Trade',x:.46,y:.63,w:.28,h:.15,data:[],phase:2.7}
-  ];
-  function seed(p){
-    var v=.5;
-    p.data=[];
-    for(var i=0;i<28;i++){v=Math.max(.14,Math.min(.86,v+(Math.random()-.48)*.08));p.data.push({c:v,o:v+(Math.random()-.5)*.05,seed:Math.random()*6.28});}
-  }
-  panels.forEach(seed);
-  function resize(){
-    dpr3=Math.min(window.devicePixelRatio||1,1.05);
-    cv.width=Math.max(1,Math.floor(cv.clientWidth*dpr3));
-    cv.height=Math.max(1,Math.floor(cv.clientHeight*dpr3));
-  }
-  resize();window.addEventListener('resize',resize);
-  window.addEventListener('pointermove',function(e){tmx=(e.clientX/window.innerWidth-.5)*2;tmy=(e.clientY/window.innerHeight-.5)*2;},{passive:true});
-  document.addEventListener('visibilitychange',function(){visible=!document.hidden;if(visible)requestAnimationFrame(frame);});
-
-  function rounded(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}
-  function update(p,t){
-    if(reduce)return;
-    var drift=Math.sin(t*chartSpeed+p.phase)*.0009;
-    for(var i=0;i<p.data.length;i++){
-      var d=p.data[i];
-      var wave=Math.sin(t*.0017+i*.55+p.phase+d.seed)*.0018;
-      d.c=Math.max(.08,Math.min(.92,d.c+drift+wave));
-      d.o+=(d.c-d.o)*.06;
-    }
-  }
-  function drawBot(W,H,t,mobile){
-    var cx=(mobile?.58:.67)*W+mx*12,cy=(mobile?.5:.46)*H+my*10;
-    var s=Math.min(W,H)*(mobile?.18:.17);
-    var pulse=(Math.sin(t*.004)+1)/2;
-    ctx.save();
-    ctx.translate(cx,cy);
-    ctx.strokeStyle='rgba(34,211,238,.2)';ctx.lineWidth=1;
-    for(var i=0;i<3;i++){ctx.beginPath();ctx.ellipse(0,0,s*(2+i*.62),s*(.58+i*.16),(-18+i*14)*Math.PI/180,0,Math.PI*2);ctx.stroke();}
-    ctx.shadowColor='rgba(34,211,238,.28)';ctx.shadowBlur=20;
-    ctx.fillStyle='rgba(4,10,22,.9)';ctx.strokeStyle='rgba(34,211,238,.7)';ctx.lineWidth=1.6;
-    rounded(-s*.58,-s*.55,s*1.16,s*.92,18);ctx.fill();ctx.stroke();
-    rounded(-s*.42,-s*.38,s*.84,s*.42,12);ctx.fillStyle='rgba(8,18,34,.96)';ctx.fill();ctx.strokeStyle='rgba(221,251,255,.32)';ctx.stroke();ctx.shadowBlur=0;
-    ctx.fillStyle='rgba(125,248,255,.95)';ctx.beginPath();ctx.arc(-s*.2,-s*.18,s*.055+pulse*s*.015,0,Math.PI*2);ctx.arc(s*.2,-s*.18,s*.055+pulse*s*.015,0,Math.PI*2);ctx.fill();
-    ctx.strokeStyle='rgba(34,211,238,.95)';ctx.lineWidth=2.4;ctx.beginPath();ctx.arc(0,-s*.09,s*.17,0,Math.PI);ctx.stroke();
-    ctx.strokeStyle='rgba(34,211,238,.5)';ctx.lineWidth=1.4;ctx.beginPath();ctx.moveTo(0,-s*.55);ctx.lineTo(0,-s*.74);ctx.stroke();ctx.fillStyle='rgba(34,208,138,.95)';ctx.beginPath();ctx.arc(0,-s*.78,4+pulse*2,0,Math.PI*2);ctx.fill();
-    rounded(-s*.34,s*.48,s*.68,s*.3,12);ctx.fillStyle='rgba(34,211,238,.18)';ctx.fill();ctx.strokeStyle='rgba(34,211,238,.52)';ctx.stroke();
-    ctx.fillStyle='rgba(221,251,255,.9)';ctx.font='800 '+Math.max(10,s*.1)+'px ui-monospace,monospace';ctx.textAlign='center';ctx.fillText('AI BOT',0,s*.67);
-    ctx.fillStyle='rgba(34,208,138,.95)';ctx.font='800 '+Math.max(9,s*.075)+'px ui-monospace,monospace';ctx.fillText('LIVE TRADING',0,s*.95);
-    ctx.restore();
-  }
-  function drawPanel(p,W,H,t,mobile){
-    update(p,t);
-    var x=p.x*W+mx*10+Math.sin(t*.001+p.phase)*6,y=p.y*H+my*8,w=p.w*W,h=p.h*H;
-    if(mobile){x=.16*W;y=(.3+p.phase*.06)*H;w=.68*W;h=.12*H;}
-    ctx.save();ctx.translate(x+w/2,y+h/2);ctx.rotate(-7*Math.PI/180);ctx.translate(-w/2,-h/2);
-    rounded(0,0,w,h,16);ctx.fillStyle='rgba(6,14,29,.72)';ctx.fill();ctx.strokeStyle='rgba(34,211,238,.26)';ctx.lineWidth=1;ctx.stroke();
-    ctx.fillStyle='rgba(221,251,255,.78)';ctx.font='11px ui-monospace,monospace';ctx.fillText(p.pair+'/USDT',16,23);
-    ctx.fillStyle='rgba(34,208,138,.9)';ctx.font='800 11px Inter,system-ui,sans-serif';ctx.fillText(p.label,w-86,23);
-    ctx.strokeStyle='rgba(140,175,235,.12)';for(var g=1;g<4;g++){ctx.beginPath();ctx.moveTo(14,g*h/4+14);ctx.lineTo(w-14,g*h/4+14);ctx.stroke();}
-    var top=34,hh=h-48,step=(w-30)/(p.data.length-1),pts=[];
-    p.data.forEach(function(d,i){pts.push([15+i*step,top+(1-d.c)*hh]);});
-    ctx.strokeStyle='rgba(34,211,238,.94)';ctx.lineWidth=2;ctx.beginPath();pts.forEach(function(pt,i){if(i)ctx.lineTo(pt[0],pt[1]);else ctx.moveTo(pt[0],pt[1]);});ctx.stroke();
-    p.data.slice(-10).forEach(function(d,i){var idx=p.data.length-10+i,cx=15+idx*step,o=top+(1-d.o)*hh,c=top+(1-d.c)*hh,up=d.c>=d.o;ctx.strokeStyle=up?'rgba(34,208,138,.9)':'rgba(255,91,122,.8)';ctx.beginPath();ctx.moveTo(cx,Math.min(o,c)-8);ctx.lineTo(cx,Math.max(o,c)+8);ctx.stroke();ctx.fillStyle=ctx.strokeStyle;ctx.fillRect(cx-2,Math.min(o,c),4,Math.max(3,Math.abs(o-c)));});
-    var scan=((t*.05+p.phase*60)%(w-40))+20;var grd=ctx.createLinearGradient(scan-24,0,scan+24,0);grd.addColorStop(0,'transparent');grd.addColorStop(.5,'rgba(221,251,255,.28)');grd.addColorStop(1,'transparent');ctx.fillStyle=grd;ctx.fillRect(scan-24,30,48,h-38);
-    ctx.restore();
-  }
-  function frame(t){
-    if(!visible)return;
-    var dt=Math.min(32,Math.max(0,t-lastFrame||16));lastFrame=t;
-    var ease=1-Math.pow(.001,dt/1000);
-    mx+=(tmx-mx)*ease;my+=(tmy-my)*ease;
-    var W=cv.width,H=cv.height,mobile=window.innerWidth<700;
-    var heroEnd=Math.min(1,window.scrollY/Math.max(1,window.innerHeight*.72));
-    if(heroEnd>.96){cv.style.opacity=0;setTimeout(function(){requestAnimationFrame(frame);},120);return;}
-    cv.style.opacity=Math.max(0,1-heroEnd*(mobile?1.8:1.35));ctx.clearRect(0,0,W,H);
-    var bg=ctx.createRadialGradient(W*.68,H*.44,0,W*.68,H*.44,Math.min(W,H)*.54);bg.addColorStop(0,'rgba(34,211,238,.09)');bg.addColorStop(.52,'rgba(59,130,246,.03)');bg.addColorStop(1,'rgba(0,0,0,0)');ctx.fillStyle=bg;ctx.fillRect(0,0,W,H);
-    drawBot(W,H,t,mobile);panels.forEach(function(p,i){if(!mobile||i<2)drawPanel(p,W,H,t,mobile);});
-    ctx.strokeStyle='rgba(34,211,238,.12)';ctx.lineWidth=1;for(var k=0;k<3;k++){var y=H*(.35+k*.12)+Math.sin(t*.001+k)*7;ctx.beginPath();ctx.moveTo(W*.48,y);ctx.bezierCurveTo(W*.58,y-30,W*.76,y+34,W*.91,y-8);ctx.stroke();}
-    requestAnimationFrame(frame);
-  }
-  requestAnimationFrame(frame);
-})();
-</script>
+<script src="request.js?v=20261205" defer></script>
+<script src="home.js?v=20261205" defer></script>
 
 </body>
 </html>

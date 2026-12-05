@@ -15,3 +15,4 @@ jobs:
           node-version: 24
       - run: node test-portal.cjs
       - run: node test-account.cjs
+      - run: node test-performance.cjs

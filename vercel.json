@@ -1,3 +1,13 @@
 {
-  "cleanUrls": true
+  "cleanUrls": true,
+  "headers": [
+    {
+      "source": "/(.*\\.(?:js|css))",
+      "headers": [{"key":"Cache-Control","value":"public, max-age=3600, must-revalidate"}]
+    },
+    {
+      "source": "/(.*\\.(?:webp|woff2))",
+      "headers": [{"key":"Cache-Control","value":"public, max-age=86400, must-revalidate"}]
+    }
+  ]
 }
