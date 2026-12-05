@@ -3,4 +3,5 @@ test-portal.cjs
 test-account.cjs
 test-performance.cjs
 test-server.cjs
+test-animations.cjs
 README.md

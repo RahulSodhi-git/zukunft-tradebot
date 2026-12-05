@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="zt-release" content="performance-20261205">
+<meta name="zt-release" content="motion-markets-20261205">
 <title>Zukunft Trading | Automated Crypto Trading</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
@@ -469,8 +469,10 @@
   }
 </style>
 
+<link rel="stylesheet" href="markets.css?v=20261205-motion">
 </head>
 <body>
+<canvas id="stage" aria-hidden="true"></canvas>
 <img id="heroStatic" src="hero-static.svg" width="1200" height="800" alt="" aria-hidden="true" decoding="async">
 <div class="vignette" aria-hidden="true"></div>
 <div class="translate-shell" id="google_translate_element"></div>
@@ -522,6 +524,21 @@
         <div class="orbit"></div>
       </div>
     </div>
+  </section>
+
+  <!-- Live market ribbon: all active crypto USDT perpetuals, not account positions. -->
+  <section class="market-band" id="markets" aria-label="Live crypto markets" data-feed="waiting">
+    <div class="market-heading">
+      <div class="market-title"><h2>Live crypto markets</h2><p>Binance Futures · USDT pairs</p></div>
+      <div class="market-controls"><span class="market-state" id="marketStatus" role="status">Connecting</span><button class="market-button" id="marketRetry" hidden>Reconnect</button><button class="market-button" id="marketPause" aria-label="Pause coin banner">Pause</button><button class="market-button" id="marketAll" disabled>View all</button></div>
+    </div>
+    <div class="market-viewport" id="marketViewport"><div class="market-track notranslate" translate="no" id="marketTrack" aria-live="off"></div></div>
+    <p class="market-caption"><span id="marketCount">Loading markets</span><span>Live prices · 24h change</span></p>
+    <dialog class="market-dialog" id="marketDialog" aria-labelledby="marketDialogTitle">
+      <div class="market-dialog-head"><div><h2 id="marketDialogTitle">All crypto markets</h2><p>Active Binance USDT perpetual pairs</p></div><button class="market-button" id="marketClose" aria-label="Close market list">Close</button></div>
+      <label class="market-search-label">Find a coin<input type="search" id="marketSearch" maxlength="60" placeholder="Search BTC, ETH, SOL…" autocomplete="off"></label>
+      <p class="market-results" id="marketResults" role="status"></p><ul class="market-list notranslate" translate="no" id="marketList"></ul>
+    </dialog>
   </section>
 
   <!-- FEATURES BENTO -->
@@ -802,6 +819,8 @@
 
 <script src="request.js?v=20261205" defer></script>
 <script src="home.js?v=20261205" defer></script>
+<script src="hero.js?v=20261205-motion" defer></script>
+<script src="markets.js?v=20261205-motion" defer></script>
 
 </body>
 </html>

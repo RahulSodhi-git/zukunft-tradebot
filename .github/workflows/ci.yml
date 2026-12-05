@@ -16,3 +16,4 @@ jobs:
       - run: node test-portal.cjs
       - run: node test-account.cjs
       - run: node test-performance.cjs
+      - run: node test-animations.cjs
