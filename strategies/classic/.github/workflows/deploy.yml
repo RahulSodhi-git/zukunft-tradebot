@@ -1,0 +1,39 @@
+name: Deploy to Oracle
+
+# Runs on every push to main (and via the manual "Run workflow" button).
+# It SSHes into the Oracle VM, pulls this commit, compile-checks the code, and
+# restarts the bot services. The result (green check / red X + full logs) shows
+# up per-commit in the repo's Actions tab.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+# never let two deploys run at once
+concurrency:
+  group: deploy-oracle
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy over SSH
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.ORACLE_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H 161.118.176.44 >> ~/.ssh/known_hosts 2>/dev/null
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no ubuntu@161.118.176.44 '
+            set -e
+            cd ~/tradebot
+            echo ">> fetching origin/main"
+            git fetch origin main -q
+            git reset --hard origin/main
+            echo ">> compile-checking"
+            python3 -m py_compile bot.py app.py recorder.py strategies.py trader/*.py pages/*.py
+            echo ">> restarting services (try-restart bot = never auto-start a stopped bot)"
+            sudo systemctl try-restart vivek-bot; sudo systemctl restart tradebot vivek-recorder
+            echo ">> DEPLOYED $(git rev-parse --short HEAD) at $(date "+%F %T")"
+            systemctl is-active vivek-bot tradebot vivek-recorder | paste -sd" "
+          '

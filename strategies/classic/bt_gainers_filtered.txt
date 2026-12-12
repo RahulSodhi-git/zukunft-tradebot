@@ -1,0 +1,41 @@
+== Top-10 gainers special-long backtest ==
+   interval 15m | 60d | liquid universe >= 5M 24h vol | lev 5-7x | fee 0.050%/side
+
+   universe: 156 coins. Fetching 15m klines for 60d ...
+     ... 25/156 fetched
+     ... 50/156 fetched
+     ... 75/156 fetched
+     ... 100/156 fetched
+     ... 125/156 fetched
+     ... 150/156 fetched
+   usable coins with full history: 156
+
+   entry signals (crossings into top-10): 4930
+
+----- STOP-FIRST (conservative) -----
+   trades 4928 | win% 22.1 | avg net/margin -0.3% | median -20.5%
+   avg leverage 6.1x | avg hold 7.3h
+   exits: TP 6% | ladder-stop 15% | break-even 22% | -20%floor 55% | timeout 1%
+
+----- TP-FIRST (optimistic) -----
+   trades 4928 | win% 22.2 | avg net/margin -0.0% | median -20.5%
+   avg leverage 6.1x | avg hold 7.3h
+   exits: TP 6% | ladder-stop 15% | break-even 22% | -20%floor 55% | timeout 1%
+
+----- PORTFOLIO (3 special slots, 10% margin/trade, compounding, stop-first) -----
+   took 615 / skipped 4313 (slots full) | start $1000 -> end $973  (-2.7%)
+
+----- 1 SLOT, NO FILTERS (isolates the slot change) -----
+   took 201 | skipped: slot-busy 4727, filtered-out 0
+   of taken: win% 24.9 | TP 4% | -20%floor 53%
+   start $1000 -> end $860  (-14.0%)
+
+----- 1 SLOT + TESTABLE FILTERS (exclude-list, ban, cooldown, TP-lock; OI gate NOT applied) -----
+   took 214 | skipped: slot-busy 4699, filtered-out 15
+   of taken: win% 23.4 | TP 5% | -20%floor 52%
+   start $1000 -> end $789  (-21.1%)
+
+
+   per-trade detail (stop-first) saved -> C:\Users\rsodh\PycharmProjects\tradebot\backtest_gainers_trades.csv
+
+   REMINDER: survivorship bias (delisted pumpers absent) makes these numbers optimistic-leaning. The true spread of the strategy is bounded by the STOP-FIRST vs TP-FIRST rows above.

@@ -1,0 +1,181 @@
+########## LIQUID (>=5M) ##########
+
+MAE/MFE STUDY - top-10 gainers long | 6d | >=5M vol
+
+   universe 146 coins | loading 15m klines 6d (cached) ...
+   usable coins 146
+   signals 458
+
+============================================================================================
+1) MFE - how far trades EVER ran in our favour   (n=458)
+============================================================================================
+   median peak +51.8% margin | mean +109.6%
+   reached + 10% margin at some point :  88.6%
+   reached + 25% margin at some point :  71.2%
+   reached + 40% margin at some point :  59.6%
+   reached + 50% margin at some point :  51.5%
+   reached + 75% margin at some point :  39.5%
+   reached +100% margin at some point :  33.2%
+   reached +150% margin at some point :  22.3%
+   reached +200% margin at some point :  16.4%
+
+============================================================================================
+2) MAE - how far they dipped AGAINST us
+============================================================================================
+   median worst dip -54.7% margin
+   dipped to -  5% margin at some point :  96.3%
+   dipped to - 10% margin at some point :  93.0%
+   dipped to - 15% margin at some point :  87.3%
+   dipped to - 20% margin at some point :  80.6%
+   dipped to - 30% margin at some point :  72.3%
+   dipped to - 40% margin at some point :  62.2%
+
+============================================================================================
+3) PATH - P(reach +X BEFORE hitting the current -20% stop)
+============================================================================================
+   (the honest version: a peak that happens AFTER the stop fills is unreachable)
+   + 10% margin before -20% stop :  68.8%   (315 trades)
+   + 25% margin before -20% stop :  47.6%   (218 trades)
+   + 40% margin before -20% stop :  37.6%   (172 trades)
+   + 50% margin before -20% stop :  31.0%   (142 trades)
+   + 75% margin before -20% stop :  22.1%   (101 trades)
+   +100% margin before -20% stop :  18.3%   (84 trades)
+   +150% margin before -20% stop :  10.9%   (50 trades)
+   +200% margin before -20% stop :   8.5%   (39 trades)
+
+============================================================================================
+4) GIVE-BACK - what happens to trades that DO reach +25% margin
+============================================================================================
+   trades reaching +25% margin (before the stop): 218 of 458 (47.6%)
+     ...of those, went on to + 40% :  83.9%
+     ...of those, went on to + 50% :  73.4%
+     ...of those, went on to + 75% :  56.0%
+     ...of those, went on to +100% :  47.2%
+     ...of those, went on to +150% :  31.2%
+     current rules bank on this bucket: mean +31.6% | median +1.1% | wins 50%
+     a flat partial TP at +25% would have locked +24.4% on ALL 218 of them
+
+============================================================================================
+5) GRID - first-touch stop x target (net of fees, % of margin per trade)
+============================================================================================
+   Each cell: mean net | TP-hit% / SL-hit%
+   stop \ tgt |                  25                  40                  50                  75                 100                 150
+   ------------------------------------------------------------------------------------------------------------------------------------
+           10% |       +0.0 | 30/69%       +0.7 | 22/76%       +0.6 | 18/80%       +0.5 | 13/85%       +2.5 | 12/86%       +1.5 |  7/90%
+           15% |       +0.4 | 39/59%       +1.7 | 30/67%       +1.3 | 25/72%       +1.4 | 18/78%       +3.3 | 15/80%       +2.4 |  9/84%
+           20% |       +1.5 | 48/50%       +3.0 | 38/58%       +2.5 | 31/64%       +3.1 | 22/70%       +4.9 | 18/72%       +3.9 | 11/77%
+           30% |       -0.5 | 52/43%       +0.3 | 41/52%       -0.9 | 34/57%       +0.2 | 25/62%       +2.2 | 21/65%       +2.7 | 13/68%
+           40% |       +0.5 | 60/33%       +1.6 | 48/41%       +0.4 | 41/46%       +2.1 | 31/52%       +5.1 | 27/54%       +6.7 | 18/58%
+           50% |       +0.9 | 64/26%       +2.7 | 53/32%       +1.9 | 45/37%       +3.2 | 34/43%       +6.5 | 29/45%       +7.5 | 20/49%
+
+   CURRENT SETTING = stop 20 / target 100
+     mean +4.9% | TP 18% | SL 72% | win 26%
+   BEST 5 CELLS:
+     stop 50% / target 150% -> mean   +7.5% | TP 20% | SL 49% | win 37%
+     stop 40% / target 150% -> mean   +6.7% | TP 18% | SL 58% | win 33%
+     stop 50% / target 100% -> mean   +6.5% | TP 29% | SL 45% | win 41%
+     stop 40% / target 100% -> mean   +5.1% | TP 27% | SL 54% | win 36%
+     stop 20% / target 100% -> mean   +4.9% | TP 18% | SL 72% | win 26%
+
+============================================================================================
+6) ATR - is the current stop inside the noise?
+============================================================================================
+   median 15m ATR at entry      : 1.96% of price
+   current stop in price terms  : 3.33%  (20% margin / leverage)
+   => current stop = 1.77 x ATR(15m)
+   trades whose stop is under 1.0 x ATR : 10%
+   trades whose stop is under 1.5 x ATR : 36%
+   (a stop under ~1.5x ATR is inside normal bar-to-bar noise)
+
+CAVEATS: 6 days / one regime | survivorship bias | stop-first on ambiguous bars | slippage not modelled. Grid results are IN-SAMPLE - picking the best cell is curve-fitting unless it holds up out-of-sample.
+
+########## ALL 525 COINS ##########
+
+MAE/MFE STUDY - top-10 gainers long | 6d | ALL coins
+
+   universe 525 coins | loading 15m klines 6d (cached) ...
+   usable coins 525
+   signals 516
+
+============================================================================================
+1) MFE - how far trades EVER ran in our favour   (n=516)
+============================================================================================
+   median peak +40.8% margin | mean +90.1%
+   reached + 10% margin at some point :  83.7%
+   reached + 25% margin at some point :  64.1%
+   reached + 40% margin at some point :  50.2%
+   reached + 50% margin at some point :  43.0%
+   reached + 75% margin at some point :  33.9%
+   reached +100% margin at some point :  26.7%
+   reached +150% margin at some point :  19.4%
+   reached +200% margin at some point :  13.4%
+
+============================================================================================
+2) MAE - how far they dipped AGAINST us
+============================================================================================
+   median worst dip -59.9% margin
+   dipped to -  5% margin at some point :  97.7%
+   dipped to - 10% margin at some point :  95.7%
+   dipped to - 15% margin at some point :  91.5%
+   dipped to - 20% margin at some point :  87.0%
+   dipped to - 30% margin at some point :  79.5%
+   dipped to - 40% margin at some point :  69.4%
+
+============================================================================================
+3) PATH - P(reach +X BEFORE hitting the current -20% stop)
+============================================================================================
+   (the honest version: a peak that happens AFTER the stop fills is unreachable)
+   + 10% margin before -20% stop :  61.0%   (315 trades)
+   + 25% margin before -20% stop :  38.6%   (199 trades)
+   + 40% margin before -20% stop :  26.4%   (136 trades)
+   + 50% margin before -20% stop :  20.0%   (103 trades)
+   + 75% margin before -20% stop :  14.7%   (76 trades)
+   +100% margin before -20% stop :  12.2%   (63 trades)
+   +150% margin before -20% stop :   7.9%   (41 trades)
+   +200% margin before -20% stop :   5.0%   (26 trades)
+
+============================================================================================
+4) GIVE-BACK - what happens to trades that DO reach +25% margin
+============================================================================================
+   trades reaching +25% margin (before the stop): 199 of 516 (38.6%)
+     ...of those, went on to + 40% :  75.4%
+     ...of those, went on to + 50% :  62.8%
+     ...of those, went on to + 75% :  49.2%
+     ...of those, went on to +100% :  39.7%
+     ...of those, went on to +150% :  28.6%
+     current rules bank on this bucket: mean +21.7% | median -20.5% | wins 41%
+     a flat partial TP at +25% would have locked +24.4% on ALL 199 of them
+
+============================================================================================
+5) GRID - first-touch stop x target (net of fees, % of margin per trade)
+============================================================================================
+   Each cell: mean net | TP-hit% / SL-hit%
+   stop \ tgt |                  25                  40                  50                  75                 100                 150
+   ------------------------------------------------------------------------------------------------------------------------------------
+           10% |       -1.8 | 25/75%       -2.6 | 16/83%       -3.0 | 12/86%       -2.6 |  9/90%       -1.5 |  8/91%       -2.6 |  5/93%
+           15% |       -2.7 | 32/67%       -3.7 | 21/77%       -4.2 | 17/80%       -3.7 | 12/84%       -2.5 | 10/85%       -2.6 |  7/88%
+           20% |       -2.7 | 39/58%       -3.9 | 26/69%       -5.4 | 20/74%       -5.0 | 15/79%       -3.8 | 12/80%       -3.6 |  8/83%
+           30% |       -4.3 | 45/49%       -6.0 | 32/59%       -8.1 | 25/65%       -7.3 | 19/70%       -6.8 | 15/72%       -6.9 | 10/75%
+           40% |       -3.8 | 52/38%       -6.7 | 37/49%       -8.7 | 30/54%       -7.3 | 24/59%       -7.1 | 18/62%       -5.6 | 13/65%
+           50% |       -4.0 | 55/31%       -7.0 | 41/41%       -8.5 | 34/46%       -7.5 | 27/51%       -6.1 | 22/52%       -4.8 | 15/55%
+
+   CURRENT SETTING = stop 20 / target 100
+     mean -3.8% | TP 12% | SL 80% | win 17%
+   BEST 5 CELLS:
+     stop 10% / target 100% -> mean   -1.5% | TP  8% | SL 91% | win  9%
+     stop 10% / target  25% -> mean   -1.8% | TP 25% | SL 75% | win 25%
+     stop 15% / target 100% -> mean   -2.5% | TP 10% | SL 85% | win 13%
+     stop 10% / target 150% -> mean   -2.6% | TP  5% | SL 93% | win  7%
+     stop 10% / target  75% -> mean   -2.6% | TP  9% | SL 90% | win 10%
+
+============================================================================================
+6) ATR - is the current stop inside the noise?
+============================================================================================
+   median 15m ATR at entry      : 2.10% of price
+   current stop in price terms  : 3.33%  (20% margin / leverage)
+   => current stop = 1.62 x ATR(15m)
+   trades whose stop is under 1.0 x ATR : 12%
+   trades whose stop is under 1.5 x ATR : 43%
+   (a stop under ~1.5x ATR is inside normal bar-to-bar noise)
+
+CAVEATS: 6 days / one regime | survivorship bias | stop-first on ambiguous bars | slippage not modelled. Grid results are IN-SAMPLE - picking the best cell is curve-fitting unless it holds up out-of-sample.
