@@ -1,0 +1,691 @@
+import crypto from "node:crypto";
+import bcrypt from "bcryptjs";
+import cors from "cors";
+import dotenv from "dotenv";
+import express from "express";
+import rateLimit from "express-rate-limit";
+import jwt from "jsonwebtoken";
+import { z } from "zod";
+import { query, transaction } from "./db.js";
+import { registerCredentialSettings } from "./credential-settings.js";
+import { accountAccess, ensureLifecycleSchema, startDemoMaintenance } from "./account-lifecycle.js";
+import { verifyViaWorker } from "./binance-verification.js";
+import { hasSmsConfig, sendAccountCreatedEmail, sendOtpEmail, sendPhoneOtp } from "./mailer.js";
+import {
+  ensureWorkerSchema,
+  reconcileProvisioning,
+  registerWorkerPlatform,
+  storeWorkerCredential
+} from "./worker-platform.js";
+
+dotenv.config();
+
+const app = express();
+const port = Number(process.env.PORT || 5050);
+const jwtSecret = process.env.JWT_SECRET || "dev-only-change-me";
+const otpTtlMinutes = 2;
+const frontendOrigins = String(process.env.FRONTEND_ORIGIN || "http://localhost:5500,http://127.0.0.1:5500")
+  .split(",")
+  .map(origin => origin.trim())
+  .filter(Boolean);
+const publicFrontendUrl = String(process.env.PUBLIC_FRONTEND_URL || frontendOrigins.find(origin => origin !== "null") || "http://localhost:5500").replace(/\/$/, "");
+let legacyAccountCleanup = { applied: false, skipped: true, deletedUsers: null, remainingUsers: null };
+
+app.set("trust proxy", 1);
+app.use(cors({
+  origin(origin, cb) {
+    if (!origin || frontendOrigins.includes(origin)) cb(null, true);
+    else cb(new Error("Origin not allowed"));
+  }
+}));
+
+app.use("/worker", express.json({ limit: "2mb" }));
+app.use(express.json({ limit: "64kb" }));
+app.use(rateLimit({ windowMs: 60_000, limit: Number(process.env.HTTP_RATE_LIMIT || 40) }));
+
+function asyncRoute(handler) {
+  return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+}
+
+const signupSchema = z.object({
+  accountType: z.enum(["starter_demo", "pro_live"]).default("pro_live"),
+  firstName: z.string().trim().min(1),
+  lastName: z.string().trim().min(1),
+  dob: z.string().min(8).nullable().optional(),
+  country: z.string().trim().min(1),
+  email: z.string().trim().email().transform(v => v.toLowerCase()),
+  phoneCode: z.string().trim().nullable().optional(),
+  phone: z.string().trim().nullable().optional(),
+  password: z.string().min(8).regex(/[A-Z]/).regex(/\d/)
+});
+
+const loginSchema = z.object({
+  identifier: z.string().trim().min(3),
+  accountType: z.enum(['starter_demo','pro_live']).default('pro_live'),
+  password: z.string().optional()
+});
+
+const apiKeySchema = z.object({
+  binanceApiKey: z.string().trim().min(16, "Binance API key is too short."),
+  binanceApiSecret: z.string().trim().min(16, "Binance secret key is too short."),
+  coinalyzeApiKey: z.string().trim().min(12, "Coinalyze API key is too short.")
+});
+const binanceKeySchema = apiKeySchema.pick({ binanceApiKey: true, binanceApiSecret: true });
+const coinalyzeKeySchema = apiKeySchema.pick({ coinalyzeApiKey: true });
+
+const capitalSchema = z.object({
+  capitalAmount: z.coerce.number().min(100)
+});
+
+const botToggleSchema = z.object({
+  action: z.enum(["start", "stop"])
+});
+
+function normalizePhoneCode(value) {
+  const match = String(value || "").match(/\+\d+/);
+  return match ? match[0] : String(value || "").trim();
+}
+
+function makeOtp() {
+  return String(crypto.randomInt(100000, 999999));
+}
+
+async function hash(value) {
+  return bcrypt.hash(value, 12);
+}
+
+async function createOtp(userId, target) {
+  await query(
+    "delete from otp_codes where (expires_at <= now() or used_at is not null) and created_at < now() - interval '10 minutes'"
+  );
+  await query(
+    "delete from otp_codes where user_id=$1 and target=$2 and expires_at <= now() and used_at is null",
+    [userId, target]
+  );
+  const recent = await query(
+    "select id from otp_codes where user_id=$1 and target=$2 and created_at > now() - interval '2 minutes' and used_at is null limit 1",
+    [userId, target]
+  );
+  if (recent.rows.length) {
+    const err = new Error("OTP already requested. Please wait 2 minutes before requesting a new code.");
+    err.status = 429;
+    throw err;
+  }
+  const code = makeOtp();
+  const codeHash = await hash(code);
+  await query(
+    "insert into otp_codes (user_id, target, code_hash, expires_at) values ($1,$2,$3,now() + ($4 || ' minutes')::interval)",
+    [userId, target, codeHash, otpTtlMinutes]
+  );
+  return code;
+}
+
+async function hashOtp(code) {
+  return hash(code);
+}
+
+async function verifyHash(code, codeHash) {
+  return bcrypt.compare(code, codeHash);
+}
+
+async function makeCustomerNumber(client) {
+  const dateParts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Berlin",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const byType = Object.fromEntries(dateParts.map(part => [part.type, part.value]));
+  const dateKey = `${byType.year}${byType.month}${byType.day}`;
+  const prefix = `A${dateKey}`;
+
+  for (let i = 0; i < 8; i++) {
+    const latest = await client.query(
+      "select customer_number from users where customer_number like $1 order by length(customer_number) desc, customer_number desc limit 1",
+      [`${prefix}%`]
+    );
+    const lastNumber = latest.rows[0]?.customer_number || "";
+    const lastSequence = Number(lastNumber.slice(prefix.length)) || 0;
+    const nextSequence = lastSequence + 1 + i;
+    const sequenceWidth = Math.max(2, String(nextSequence).length);
+    const number = `${prefix}${String(nextSequence).padStart(sequenceWidth, "0")}`;
+    const existing = await client.query("select id from users where customer_number=$1 limit 1", [number]);
+    if (!existing.rows.length) return number;
+  }
+  throw new Error("Could not generate customer number.");
+}
+
+async function verifyOtp(userId, target, code) {
+  const result = await query(
+    `update otp_codes set attempts=attempts+1 where id=(select id from otp_codes
+     where user_id=$1 and target=$2 and used_at is null order by created_at desc limit 1)
+     and attempts<5 and used_at is null returning id,code_hash,expires_at`,
+    [userId, target]
+  );
+  const otp = result.rows[0];
+  if (!otp) return { ok: false, reason: "missing" };
+  if (new Date(otp.expires_at).getTime() <= Date.now()) return { ok: false, reason: "expired" };
+  if (!(await bcrypt.compare(code, otp.code_hash))) return { ok: false, reason: "incorrect" };
+  await query("update otp_codes set used_at=now() where id=$1", [otp.id]);
+  return { ok: true };
+}
+
+function issueToken(userId) {
+  return jwt.sign({ sub: userId }, jwtSecret, { expiresIn: "7d" });
+}
+
+async function ensureRuntimeSchema() {
+  await query(`
+    do $$
+    declare
+      constraint_name text;
+    begin
+      for constraint_name in
+        select conname
+        from pg_constraint
+        where conrelid = 'pending_signups'::regclass
+          and contype = 'c'
+          and pg_get_constraintdef(oid) ilike '%phone_otp_hash IS NOT NULL%'
+      loop
+        execute format('alter table pending_signups drop constraint %I', constraint_name);
+      end loop;
+
+      if not exists (
+        select 1 from pg_constraint
+        where conrelid = 'pending_signups'::regclass
+          and conname = 'pending_signups_account_fields_check'
+      ) then
+        alter table pending_signups
+          add constraint pending_signups_account_fields_check check (
+            (account_type = 'starter_demo' and date_of_birth is null and phone_code is null and phone_number is null and phone_otp_hash is null)
+            or
+            (account_type = 'pro_live' and date_of_birth is not null and phone_code is not null and phone_number is not null)
+          );
+      end if;
+    end $$
+  `);
+  await query(`
+    create table if not exists client_bot_setups (
+      user_id uuid primary key references users(id) on delete cascade,
+      binance_status text not null default 'not_connected',
+      binance_message text,
+      binance_checked_at timestamptz,
+      coinalyze_status text not null default 'not_connected',
+      coinalyze_message text,
+      coinalyze_checked_at timestamptz,
+      capital_amount numeric(18,2),
+      capital_currency text not null default 'USDT',
+      bot_status text not null default 'stopped',
+      bot_status_updated_at timestamptz,
+      setup_completed_at timestamptz,
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now(),
+      check (binance_status in ('not_connected','verified','failed')),
+      check (coinalyze_status in ('not_connected','verified','failed')),
+      check (bot_status in ('stopped','running')),
+      check (capital_amount is null or capital_amount >= 100)
+    )
+  `);
+  await query(`alter table client_profiles add column if not exists stripe_customer_id text`);
+  await query(`alter table client_profiles add column if not exists stripe_subscription_id text`);
+  await query(`alter table client_profiles add column if not exists stripe_checkout_session_id text`);
+  await query(`alter table client_profiles add column if not exists paid_at timestamptz`);
+  await query(`alter table client_profiles add column if not exists paypal_order_id text`);
+  await query(`alter table client_profiles add column if not exists paypal_capture_id text`);
+  await ensureWorkerSchema(query);
+  await query(`
+    create table if not exists system_migrations (
+      key text primary key,
+      applied_at timestamptz not null default now(),
+      details jsonb not null default '{}'::jsonb
+    )
+  `);
+  await ensureLifecycleSchema(query);
+  const cleanup = await query(
+    "select details from system_migrations where key=$1",
+    ["purge_legacy_accounts_20261001"]
+  );
+  legacyAccountCleanup = cleanup.rows.length
+    ? { applied: true, skipped: false, ...cleanup.rows[0].details }
+    : { applied: false, skipped: true, deletedUsers: 0, remainingUsers: null };
+}
+
+function sendAccountCreatedLater({ email, firstName, customerNumber, accountType }) {
+  const delayMs = Number(process.env.ACCOUNT_EMAIL_DELAY_MS || 60000);
+  setTimeout(() => {
+    sendAccountCreatedEmail({ to: email, firstName, customerNumber, accountType }).catch(err => {
+      console.error("Account created email failed:", err.message);
+    });
+  }, delayMs);
+}
+
+async function auth(req, res, next) {
+  const token = (req.headers.authorization || "").replace(/^Bearer /, "");
+  try { req.userId = jwt.verify(token, jwtSecret).sub; }
+  catch { return res.status(401).json({error:"Unauthorized"}); }
+  try { req.account = await accountAccess(query, req.userId); next(); }
+  catch (err) { next(err); }
+}
+
+// Historical function name retained for route compatibility; no payment is required.
+async function requireActivePayment(req, res, next) {
+  try { req.account = await accountAccess(query, req.userId); next(); }
+  catch (err) { next(err); }
+}
+
+function cleanProviderMessage(value, fallback) {
+  const text = String(value || fallback || "Connection check failed.").replace(/\s+/g, " ").trim();
+  return text.slice(0, 180);
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function verifyBinanceFutures(apiKey, apiSecret, account = {}) {
+  return verifyViaWorker(query, apiKey, apiSecret, { userId:account.id, demo:account.account_type === "starter_demo" });
+}
+
+async function verifyCoinalyze(apiKey) {
+  const response = await fetchWithTimeout("https://api.coinalyze.net/v1/exchanges", {
+    headers: { api_key: apiKey }
+  });
+  if (response.ok) return { status: "verified", message: "Coinalyze connection verified." };
+
+  let retryBody = "";
+  const retry = await fetchWithTimeout(`https://api.coinalyze.net/v1/exchanges?api_key=${encodeURIComponent(apiKey)}`);
+  if (retry.ok) return { status: "verified", message: "Coinalyze connection verified." };
+  try { retryBody = await retry.text(); } catch {}
+  return {
+    status: "failed",
+    message: cleanProviderMessage(retryBody, `Coinalyze rejected the key check with status ${retry.status || response.status}.`)
+  };
+}
+
+function setupComplete(row) {
+  return row?.binance_status === "verified" && row?.coinalyze_status === "verified" && Number(row?.capital_amount || 0) >= 100;
+}
+
+async function findUser(identifier, accountType = 'pro_live') {
+  const value = String(identifier).trim().toLowerCase();
+  const result = await query(
+    `select u.*
+     from users u
+     left join pro_profiles pp on pp.user_id = u.id
+     where (
+       lower(u.email)=$1
+       or lower(u.customer_number)=$1
+       or lower(concat_ws(' ', pp.phone_code, pp.phone_number))=$1
+       or lower(pp.phone_number)=$1
+     ) and u.account_status='active' and u.account_type=$2
+     order by u.created_at desc
+     limit 1`,
+    [value,accountType]
+  );
+  return result.rows[0];
+}
+
+app.get("/health", (req, res) => res.json({
+  ok: true,
+  binanceVerification: "oracle-encrypted-queue-v1",
+  release: process.env.RENDER_GIT_COMMIT || null,
+  phoneOtpConfigured: hasSmsConfig(),
+  paymentProvider: null,
+  paymentRequired: false,
+  paypalConfigured: false,
+  accountOptions: ["starter_demo","pro_live"]
+}));
+
+app.get("/health/db", async (req, res) => {
+  try {
+    const result = await query("select now() as server_time");
+    res.json({ ok: true, serverTime: result.rows[0].server_time, legacyAccountCleanup });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      message: err.message,
+      code: err.code || null
+    });
+  }
+});
+
+app.get("/health/email", async (req, res) => {
+  try {
+    const testTo = process.env.EMAIL_TEST_TO || process.env.SMTP_USER || "rstrading.zukunft@gmail.com";
+    await sendOtpEmail({
+      to: testTo,
+      code: "123456",
+      firstName: "Zukunft",
+      purpose: "login"
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      message: err.message,
+      code: err.code || null,
+      command: err.command || null
+    });
+  }
+});
+
+app.get("/countries", asyncRoute(async (req, res) => {
+  const result = await query("select name from country_options order by is_default desc, name asc");
+  res.json({ countries: result.rows.map(row => row.name) });
+}));
+
+app.get("/public/performance", asyncRoute(async (req, res) => {
+  res.json({
+    connected: false,
+    updatedAt: null,
+    source: "main_bot",
+    metrics: {
+      dailyProfitLossPct: null,
+      winRatePct: null,
+      tradesToday: null,
+      backtestPassRatePct: null,
+      rulesChecked: null,
+      maxDrawdownPct: null
+    },
+    note: "Awaiting live bot metrics feed."
+  });
+}));
+
+app.post("/auth/signup", asyncRoute(async (req, res) => {
+  const data = signupSchema.parse(req.body);
+  const phoneCode = normalizePhoneCode(data.phoneCode);
+  if (data.accountType === "pro_live" && (!data.dob || !data.phoneCode || !data.phone)) {
+    return res.status(400).json({ error: "Pro account requires date of birth, phone extension and mobile number." });
+  }
+  const phoneOtpEnabled = data.accountType === "pro_live" && hasSmsConfig();
+
+  const existingEmail = await query("select id from users where lower(email)=$1 and account_type=$2 limit 1", [data.email, data.accountType]);
+  if (existingEmail.rows.length) return res.status(409).json({ error: "Pro account already exists for this email." });
+
+  await query("delete from pending_signups where expires_at <= now()");
+
+  const recentPending = await query(
+    "select id from pending_signups where lower(email)=lower($1) and account_type=$2 and last_otp_sent_at > now() - interval '2 minutes' and expires_at > now() limit 1",
+    [data.email, data.accountType]
+  );
+  if (recentPending.rows.length) {
+    return res.status(429).json({ error: "OTP already requested. Please wait 2 minutes before requesting a new code." });
+  }
+
+  const existingPhone = await query(
+    "select user_id from pro_profiles where lower(phone_code)=lower($1) and lower(phone_number)=lower($2) limit 1",
+    [phoneCode, data.phone]
+  );
+  if (data.accountType === "pro_live" && existingPhone.rows.length) return res.status(409).json({ error: "Pro account already exists for this phone number." });
+
+  const passwordHash = await hash(data.password);
+  const emailOtp = makeOtp();
+  const phoneOtp = phoneOtpEnabled ? makeOtp() : null;
+  const result = await query(
+    `insert into pending_signups
+      (account_type, first_name, last_name, country, email, password_hash, date_of_birth, phone_code, phone_number,
+       email_otp_hash, phone_otp_hash, expires_at)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now() + ($12 || ' minutes')::interval)
+     returning id,email,account_type`,
+    [
+      data.accountType,
+      data.firstName,
+      data.lastName,
+      data.country,
+      data.email,
+      passwordHash,
+      data.accountType === "pro_live" ? data.dob : null,
+      data.accountType === "pro_live" ? phoneCode : null,
+      data.accountType === "pro_live" ? data.phone : null,
+      await hashOtp(emailOtp),
+      phoneOtp ? await hashOtp(phoneOtp) : null,
+      otpTtlMinutes
+    ]
+  );
+  const pending = result.rows[0];
+
+  try {
+    await sendOtpEmail({
+      to: pending.email,
+      code: emailOtp,
+      firstName: data.firstName,
+      purpose: data.accountType === 'starter_demo' ? 'demo_signup' : 'pro_live_signup'
+    });
+    if (phoneOtpEnabled) await sendPhoneOtp({ to: `${phoneCode}${data.phone}`, code: phoneOtp });
+  } catch (err) {
+    await query("delete from pending_signups where id=$1", [pending.id]);
+    return res.status(503).json({ error: err.message });
+  }
+  res.status(201).json({
+    signupRequestId: pending.id,
+    email: pending.email,
+    accountType: data.accountType,
+    emailOtpSent: true,
+    phoneOtpSent: phoneOtpEnabled
+  });
+}));
+
+app.post("/auth/verify-signup", asyncRoute(async (req, res) => {
+  const schema = z.object({ signupRequestId: z.string().uuid(), emailOtp: z.string().length(6), phoneOtp: z.string().length(6).optional().or(z.literal("")) });
+  const data = schema.parse(req.body);
+  const pendingResult = await query("update pending_signups set verify_attempts=verify_attempts+1 where id=$1 and verify_attempts<5 returning *", [data.signupRequestId]);
+  const pending = pendingResult.rows[0];
+  if (!pending) return res.status(404).json({ error: "Signup request not found. Please request a new OTP." });
+  if (new Date(pending.expires_at).getTime() <= Date.now()) {
+    await query("delete from pending_signups where id=$1", [pending.id]);
+    return res.status(410).json({ error: "OTP expired. Please request a new OTP." });
+  }
+
+  const emailOk = await verifyHash(data.emailOtp, pending.email_otp_hash);
+  const phoneOk = pending.phone_otp_hash ? await verifyHash(data.phoneOtp || "", pending.phone_otp_hash) : true;
+  if (!emailOk || !phoneOk) return res.status(400).json({ error: "Incorrect OTP. Please enter the latest OTP sent to you." });
+
+  const created = await transaction(async client => {
+    const locked = await client.query("select id from pending_signups where id=$1 and expires_at>now() for update", [pending.id]);
+    if (!locked.rows.length) throw Object.assign(new Error("Signup code already used or expired."), {status:410});
+    const existingEmail = await client.query("select id from users where lower(email)=lower($1) and account_type=$2 limit 1", [pending.email, pending.account_type]);
+    if (existingEmail.rows.length) throw new Error("Pro account already exists for this email.");
+    const existingPhone = await client.query(
+      "select user_id from pro_profiles where lower(phone_code)=lower($1) and lower(phone_number)=lower($2) limit 1",
+      [pending.phone_code, pending.phone_number]
+    );
+    if (pending.account_type === "pro_live" && existingPhone.rows.length) throw new Error("Pro account already exists for this phone number.");
+
+    const customerNumber = await makeCustomerNumber(client);
+    const userResult = await client.query(
+      `insert into users (customer_number, account_type, first_name, last_name, country, email, password_hash, email_verified, phone_verified, account_status)
+       values ($1,$2,$3,$4,$5,$6,$7,true,$8,'active')
+       returning id, customer_number`,
+      [customerNumber, pending.account_type, pending.first_name, pending.last_name, pending.country, pending.email, pending.password_hash, Boolean(pending.phone_otp_hash)]
+    );
+    const user = userResult.rows[0];
+
+    await client.query(
+      `insert into user_plans (user_id, plan_code, status, demo_started_at, demo_expires_at, pro_started_at)
+       values ($1,$2,'active',case when $2='starter_demo' then now() else null end,
+        case when $2='starter_demo' then now()+interval '7 days' else null end,
+        case when $2='pro_live' then now() else null end)`,
+      [user.id, pending.account_type]
+    );
+
+    if (pending.account_type === "pro_live") {
+    await client.query(
+      `insert into pro_profiles (user_id, date_of_birth, phone_code, phone_number, phone_verified)
+       values ($1,$2,$3,$4,$5)`,
+      [user.id, pending.date_of_birth, pending.phone_code, pending.phone_number, Boolean(pending.phone_otp_hash)]
+    );
+
+    }
+
+    await client.query("insert into client_profiles (user_id,payment_status,onboarding_step) values ($1,'active','api_setup')", [user.id]);
+    await client.query("insert into client_bot_setups (user_id) values ($1)", [user.id]);
+    if (pending.account_type === 'pro_live') await client.query("insert into country_options (name) values ($1) on conflict (name) do nothing", [pending.country]);
+    await client.query("delete from pending_signups where id=$1", [pending.id]);
+    return {
+      ...user,
+      email: pending.email,
+      first_name: pending.first_name
+    };
+  });
+
+  sendAccountCreatedLater({
+    email: created.email,
+    firstName: created.first_name,
+    customerNumber: created.customer_number,
+    accountType: pending.account_type
+  });
+
+  res.json({
+    accountType: pending.account_type,
+    customerNumber: created.customer_number,
+    loginRequired: true
+  });
+}));
+
+app.post("/auth/login", asyncRoute(async (req, res) => {
+  const data = loginSchema.parse(req.body);
+  const user = await findUser(data.identifier, data.accountType);
+  if (!user) return res.status(404).json({ error: "Account not found." });
+  if (!data.password || !(await bcrypt.compare(data.password, user.password_hash))) {
+    return res.status(401).json({ error: "Incorrect password." });
+  }
+  await accountAccess(query, user.id);
+  let loginOtp;
+  try {
+    loginOtp = await createOtp(user.id, "login");
+  } catch (err) {
+    return res.status(err.status || 500).json({ error: err.message });
+  }
+  try {
+    await sendOtpEmail({ to: user.email, code: loginOtp, firstName: user.first_name, purpose: "login" });
+  } catch (err) {
+    await query("delete from otp_codes where user_id=$1 and target='login' and used_at is null", [user.id]);
+    return res.status(503).json({ error: err.message });
+  }
+  res.json({ userId: user.id, emailOtpSent: true, passwordVerified: true });
+}));
+
+app.post("/auth/request-login-otp", asyncRoute(async (req, res) => {
+  const data = z.object({ identifier: z.string().trim().min(3), accountType:z.enum(['starter_demo','pro_live']).default('pro_live') }).parse(req.body);
+  const user = await findUser(data.identifier, data.accountType);
+  if (!user) return res.status(404).json({ error: "Account not found." });
+  await accountAccess(query, user.id);
+  let loginOtp;
+  try {
+    loginOtp = await createOtp(user.id, "login");
+  } catch (err) {
+    return res.status(err.status || 500).json({ error: err.message });
+  }
+  try {
+    await sendOtpEmail({ to: user.email, code: loginOtp, firstName: user.first_name, purpose: "login" });
+  } catch (err) {
+    return res.status(503).json({ error: err.message });
+  }
+  res.json({ userId: user.id, emailOtpSent: true });
+}));
+
+app.post("/auth/verify-login-otp", asyncRoute(async (req, res) => {
+  const data = z.object({ userId: z.string().uuid(), loginOtp: z.string().length(6) }).parse(req.body);
+  const otp = await verifyOtp(data.userId, "login", data.loginOtp);
+  if (!otp.ok) {
+    if (otp.reason === "expired") return res.status(410).json({ error: "OTP expired. Please request a new OTP." });
+    return res.status(400).json({ error: "Incorrect OTP. Please enter the latest OTP sent to you." });
+  }
+  await accountAccess(query, data.userId);
+  res.json({ token: issueToken(data.userId) });
+}));
+
+app.get("/payments/status", auth, (req,res) => res.json({ status:"active", checkoutConfigured:false, paymentRequired:false }));
+app.post(["/payments/checkout","/payments/confirm"], auth, (req,res) => res.status(410).json({error:"Payments have been removed. Continue directly to account connections."}));
+
+app.get("/me", auth, asyncRoute(async (req, res) => {
+  const result = await query(
+    `select u.id,u.customer_number,u.first_name,u.last_name,u.email,u.country,u.created_at,u.account_status,
+            up.plan_code as account_type, up.status as plan_status, up.demo_started_at, up.demo_expires_at, up.pro_started_at,
+            pp.date_of_birth, pp.phone_code, pp.phone_number, pp.phone_verified,
+            case when pp.date_of_birth is null then null else date_part('year', age(current_date, pp.date_of_birth))::int end as age,
+            'active' as payment_status,p.onboarding_step,p.risk_level,
+            s.binance_status,s.binance_message,s.binance_checked_at,
+            s.coinalyze_status,s.coinalyze_message,s.coinalyze_checked_at,
+            s.capital_amount,s.capital_currency,s.bot_status,s.bot_status_updated_at,s.setup_completed_at,
+            s.desired_state,s.provisioning_status,s.assigned_worker_id,s.worker_heartbeat_at
+     from users u
+     left join user_plans up on up.user_id=u.id
+     left join pro_profiles pp on pp.user_id=u.id
+     left join client_profiles p on p.user_id=u.id
+     left join client_bot_setups s on s.user_id=u.id
+     where u.id=$1`,
+    [req.userId]
+  );
+  res.json({ user: result.rows[0], serverTime:new Date().toISOString() });
+}));
+
+app.get("/onboarding/status", auth, requireActivePayment, asyncRoute(async (req, res) => {
+  await query("insert into client_bot_setups (user_id) values ($1) on conflict (user_id) do nothing", [req.userId]);
+  const result = await query("select * from client_bot_setups where user_id=$1", [req.userId]);
+  const setup = result.rows[0];
+  res.json({ setup, setupComplete: setupComplete(setup) });
+}));
+
+app.post("/onboarding/api-keys", auth, requireActivePayment, (req, res) => {
+  res.status(410).json({ error: "Connect or update each service separately using /onboarding/binance and /onboarding/coinalyze." });
+});
+
+registerCredentialSettings({ app, query, transaction, auth, requireActivePayment, asyncRoute, verifyBinanceFutures, verifyCoinalyze, assertAccess: accountAccess });
+
+app.post("/onboarding/capital", auth, requireActivePayment, asyncRoute(async (req, res) => {
+  const data = capitalSchema.parse(req.body);
+  const result = await query(
+    `insert into client_bot_setups (user_id, capital_amount, capital_currency, updated_at)
+     values ($1,$2,'USDT',now())
+     on conflict (user_id) do update set
+       capital_amount=excluded.capital_amount,
+       capital_currency='USDT',
+       setup_completed_at=case
+         when client_bot_setups.binance_status='verified'
+          and client_bot_setups.coinalyze_status='verified'
+          and excluded.capital_amount >= 100
+         then coalesce(client_bot_setups.setup_completed_at, now())
+         else null
+       end,
+       updated_at=now()
+     returning *`,
+    [req.userId, data.capitalAmount]
+  );
+  await reconcileProvisioning(query, req.userId);
+  res.json({ setup: result.rows[0], setupComplete: setupComplete(result.rows[0]) });
+}));
+
+app.post("/bot/toggle", auth, requireActivePayment, asyncRoute(async (req, res) => {
+  res.status(410).json({ error: "Use /bot/control. Bot status is reported by the worker, not a database toggle." });
+}));
+
+registerWorkerPlatform({ app, query, auth, requireActivePayment, asyncRoute });
+
+app.use((err, req, res, next) => {
+  if (err instanceof z.ZodError) return res.status(400).json({ error: err.issues[0]?.message || "Invalid input", details: err.issues });
+  if (!err.status || err.status >= 500) console.error('Request failed:', err.name);
+  res.status(err.status || 500).json({ error: err.status ? err.message : "Server error" });
+});
+
+export { app, ensureRuntimeSchema };
+
+if (process.argv[1] && process.argv[1].endsWith("server.js")) {
+  ensureRuntimeSchema()
+    .then(() => {
+      startDemoMaintenance(transaction);
+      app.listen(port, () => {
+        console.log(`Zukunft Trading API running on http://localhost:${port}`);
+      });
+    })
+    .catch(err => {
+      console.error("Startup schema check failed:", err);
+      process.exit(1);
+    });
+}
