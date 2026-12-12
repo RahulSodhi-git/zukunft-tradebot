@@ -1,0 +1,19 @@
+name: Customer interface tests
+on:
+  push:
+    branches: [main, customer-interface, demo-live-automation]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - run: node test-portal.cjs
+      - run: node test-account.cjs
+      - run: node test-performance.cjs
+      - run: node test-animations.cjs
