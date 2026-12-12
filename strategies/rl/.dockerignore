@@ -1,0 +1,9 @@
+.git
+.env
+.env.*
+**/.venv
+**/__pycache__
+rl_lab/data
+rl_lab/models
+rl_lab/reports
+.streamlit
